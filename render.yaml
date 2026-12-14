@@ -1,0 +1,25 @@
+# Free-tier Render.com blueprint — runs native Node.js directly from GitHub (NO Docker needed!).
+# 1. Push this repo to GitHub.
+# 2. Upload your locally crawled data/asjp.db to a GitHub Release (or commit a small starter DB).
+# 3. Connect the repo on https://render.com -> New -> Blueprint, and set ASJP_DB_URL to the release download URL.
+services:
+  - type: web
+    name: asjp-refs-mcp
+    runtime: node
+    plan: free
+    buildCommand: corepack enable && pnpm install --frozen-lockfile
+    startCommand: pnpm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: HOST
+        value: 0.0.0.0
+      - key: ASJP_RATE_LIMIT
+        value: "60"
+      - key: ASJP_DB
+        value: data/asjp.db
+      # Optional: set this in Render Dashboard to a direct download URL of your pre-built asjp.db
+      # (for example, a GitHub Release asset URL) so it auto-downloads on cold starts:
+      - key: ASJP_DB_URL
+        sync: false

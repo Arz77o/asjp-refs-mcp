@@ -1,0 +1,22 @@
+{
+  "name": "asjp-refs-mcp",
+  "version": "0.2.0",
+  "description": "Local and remote-ready index of ASJP (Algerian Scientific Journal Platform) article metadata, exposed as an MCP server (stdio + Streamable HTTP) and REST API",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "packageManager": "pnpm@10.34.10",
+  "scripts": {
+    "crawl": "node --disable-warning=ExperimentalWarning src/crawl.js",
+    "serve": "node --disable-warning=ExperimentalWarning src/server.js",
+    "api": "node --disable-warning=ExperimentalWarning src/api.js",
+    "start": "node --disable-warning=ExperimentalWarning src/api.js",
+    "claude:config": "node src/claude-config.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"tests/*.test.js\""
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "cheerio": "^1.2.0",
+    "zod": "^4.6.7"
+  }
+}

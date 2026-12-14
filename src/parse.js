@@ -1,0 +1,145 @@
+// HTML parsers for ASJP pages. Written from the page structure observed on
+// /en/Articles/{journalId} and /en/article/{articleId}. Selectors are deliberately tolerant,
+// but they have NOT been validated against the live HTML yet: run `npm run crawl -- --journals <id>`
+// on a machine that can reach the site and check the output.
+import * as cheerio from 'cheerio';
+import { hasArabic } from './normalize.js';
+
+const BASE = 'https://asjp.cerist.dz';
+const clean = (s = '') => s.replace(/\s+/g, ' ').trim();
+
+function toIso(dmy) {
+  const m = /(\d{2})-(\d{2})-(\d{4})/.exec(dmy);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+}
+
+function guessLang(title) {
+  if (hasArabic(title)) return 'ar';
+  return /\b(le|la|les|des|du|de|et|pour|dans|une|un|sur|au|aux)\b/i.test(title) ? 'fr' : 'en';
+}
+
+const LABELS = /(Received date|Date de r[ée]ception|Date de publication|Publication date|تاريخ الارسال|تاريخ الإرسال|تاريخ النشر|\bpages\b|\bص\s+\d)/i;
+
+export function parseJournalPage(html, journalId) {
+  const $ = cheerio.load(html);
+  const h1 = $('h1 a[href*="PresentationRevue"]').first().text() || $('h1').first().text();
+  const journal = { id: Number(journalId), name: clean(h1) || null };
+
+  const articles = [];
+  let volume = null;
+  let volumeYear = null;
+  let issue = null;
+
+  $('h2, h3, h4').each((_, el) => {
+    const tag = el.tagName.toLowerCase();
+    const text = clean($(el).text());
+    if (tag === 'h2') {
+      volume = /(\d+)/.exec(text)?.[1] ?? null;
+      volumeYear = /\b(19|20)\d{2}\b/.exec(text)?.[0] ?? null;
+      return;
+    }
+    if (tag === 'h3') {
+      issue = /(\d+)/.exec(text)?.[1] ?? null;
+      return;
+    }
+    const link = $(el).find('a[href*="/article/"]').first();
+    const id = /\/article\/(\d+)/.exec(link.attr('href') ?? '')?.[1];
+    if (!id) return;
+
+    const title = clean(link.text());
+    const rest = text.replace(title, '').trim();
+    const cut = rest.search(LABELS);
+    const authorPart = cut === -1 ? rest : rest.slice(0, cut);
+    const authors = authorPart.split(/[,،]/).map(clean).filter(Boolean).join('; ');
+
+    const dates = [...rest.matchAll(/\d{2}-\d{2}-\d{4}/g)].map((m) => m[0]);
+    const pubDate = dates.length ? toIso(dates[dates.length - 1]) : null;
+    const pages = /(?:pages|ص)\s*(\d+\s*[-–]\s*\d+)/i.exec(rest)?.[1]?.replace(/\s+/g, '') ?? null;
+
+    articles.push({
+      id: Number(id),
+      journal_id: journal.id,
+      journal_name: journal.name,
+      title,
+      authors: authors || null,
+      volume,
+      issue,
+      year: pubDate ? Number(pubDate.slice(0, 4)) : volumeYear ? Number(volumeYear) : null,
+      pub_date: pubDate,
+      pages,
+      lang: guessLang(title),
+      url: `${BASE}/en/article/${id}`,
+    });
+  });
+
+  return { journal, articles };
+}
+
+const meta = ($, name) => $(`meta[name="${name}"]`).attr('content');
+
+/** Details only. Author emails (present on the page) are intentionally never read or stored. */
+export function parseArticlePage(html) {
+  const $ = cheerio.load(html);
+  let abstract = null;
+  $('h2, h3, h4').each((_, el) => {
+    if (abstract) return;
+    if (/^(r[ée]sum[ée]|abstract|الملخص|ملخص)(?=$|[\s:：])/i.test(clean($(el).text()))) {
+      abstract = clean($(el).nextUntil('h1, h2, h3, h4').text());
+    }
+  });
+  if (!abstract) abstract = clean(meta($, 'description') ?? '') || null;
+  if (abstract && abstract.length > 4000) abstract = abstract.slice(0, 4000);
+
+  const kw = meta($, 'citation_keywords');
+  return {
+    abstract,
+    keywords: kw ? kw.split(/[;،,]/).map(clean).filter(Boolean).join('; ') : null,
+    issn: meta($, 'citation_issn') ?? null,
+    pdf_url: meta($, 'citation_pdf_url') ?? null,
+    lang: meta($, 'citation_language') ?? null,
+    journal_name: meta($, 'citation_journal_title') ?? null,
+  };
+}
+
+/** Parse ASJP's /indexdomaines/ajax response into [{ id, name, path }]. */
+export function parseDomainListPage(html) {
+  const $ = cheerio.load(html);
+  const out = [];
+  const seen = new Set();
+  $('a[href]').each((_, el) => {
+    const href = $(el).attr('href') ?? '';
+    const m = /\/en\/(\d+[^"'#\s]*_\d+)$/.exec(href);
+    if (!m) return;
+    const path = `/en/${m[1]}`;
+    if (seen.has(path)) return;
+    seen.add(path);
+    out.push({ id: Number(/^(\d+)/.exec(m[1])[1]), name: clean($(el).text()), path });
+  });
+  return out;
+}
+
+/** Parse an ASJP domain listing page (e.g. /en/26_213_Loi_1) into journals + pagination paths. */
+export function parseDomainJournalsPage(html) {
+  const $ = cheerio.load(html);
+  const journals = [];
+  const seen = new Set();
+  $('a[href*="PresentationRevue/"]').each((_, el) => {
+    const id = /PresentationRevue\/(\d+)/.exec($(el).attr('href') ?? '')?.[1];
+    const name = clean($(el).text());
+    if (!id || !name || seen.has(id)) return;
+    seen.add(id);
+    journals.push({ id: Number(id), name });
+  });
+  const nextPages = [];
+  const seenPages = new Set();
+  $('.pagination a[href], ul.pagination a[href]').each((_, el) => {
+    const href = $(el).attr('href') ?? '';
+    const m = /\/en\/(.+_\d+)$/.exec(href);
+    if (!m) return;
+    const path = `/en/${encodeURI(decodeURI(m[1]))}`;
+    if (seenPages.has(path)) return;
+    seenPages.add(path);
+    nextPages.push(path);
+  });
+  return { journals, nextPages };
+}

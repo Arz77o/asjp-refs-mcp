@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { normalize } from '../src/normalize.js';
+import { parseArticlePage, parseDomainJournalsPage, parseDomainListPage, parseJournalPage } from '../src/parse.js';
+import { formatApa, formatArabic, formatBibtex, formatCitation } from '../src/cite.js';
+import { getArticle, inTransaction, listDomains, listJournals, openDb, search, upsertArticle, upsertJournal } from '../src/db.js';
+import { resolveDomain } from '../src/domains.js';
+import { extractConcepts, prepareLiteratureReview, prepareResearchPlan } from '../src/research.js';
+
+const fx = (f) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8');
+
+test('normalize: Arabic variants, diacritics, French accents', () => {
+  assert.equal(normalize('الإعلامُ'), normalize('الاعلام'));
+  assert.equal(normalize('مدرسة'), normalize('مدرسه'));
+  assert.equal(normalize('Étude Économique'), 'etude economique');
+});
+
+test('domains: resolves slugs and Arabic/French aliases', () => {
+  assert.equal(resolveDomain('economics'), 'economics');
+  assert.equal(resolveDomain('حقوق'), 'law');
+  assert.equal(resolveDomain('العلوم السياسية'), 'law');
+  assert.equal(resolveDomain('إعلام آلي'), 'cs_tech');
+  assert.equal(resolveDomain('علم النفس'), 'humanities');
+  assert.equal(resolveDomain('Informatique'), 'cs_tech');
+});
+
+test('parseJournalPage: French/English journal', () => {
+  const { journal, articles } = parseJournalPage(fx('journal-fr.html'), 960);
+  assert.equal(journal.name, 'Agropastoralis Scientia');
+  assert.equal(articles.length, 3);
+  const a = articles.find((x) => x.id === 299679);
+  assert.equal(a.authors, 'Zouaoui Refka; Krifi Ridha; Ammari Youssef');
+  assert.equal(a.pub_date, '2026-07-10'); // publication date, not reception date
+  assert.equal(a.year, 2026);
+  assert.equal(a.volume, '3');
+  assert.equal(a.issue, '1');
+  assert.equal(a.pages, '309-321');
+  assert.equal(a.lang, 'fr');
+  assert.equal(articles.find((x) => x.id === 241982).year, 2023);
+  assert.equal(articles.find((x) => x.id === 299676).lang, 'en');
+  assert.equal(a.url, 'https://asjp.cerist.dz/en/article/299679');
+});
+
+test('parseJournalPage: Arabic labels', () => {
+  const { articles } = parseJournalPage(fx('journal-ar.html'), 867);
+  assert.equal(articles.length, 2);
+  assert.equal(articles[0].authors, 'فسيو صالح; ميهوبي فوزي');
+  assert.equal(articles[0].pub_date, '2026-06-10');
+  assert.equal(articles[0].pages, '97-111');
+  assert.equal(articles[0].lang, 'ar');
+});
+
+test('parseArticlePage: abstract, keywords, no emails', () => {
+  const d = parseArticlePage(fx('article.html'));
+  assert.match(d.abstract, /étude descriptive/);
+  assert.match(d.abstract, /ASJP portal/);
+  assert.ok(!/@/.test(JSON.stringify(d)), 'emails must not be extracted');
+  assert.equal(d.keywords, 'Portail algérien; Revues scientifiques; édition scientifique');
+  assert.equal(d.issn, '2716-9022');
+  assert.match(d.pdf_url, /downArticle/);
+
+  const messy = parseArticlePage('<meta name="citation_keywords" content="Public Procurement,; Corruption Tendencies,; Agency Theory">');
+  assert.equal(messy.keywords, 'Public Procurement; Corruption Tendencies; Agency Theory');
+});
+
+test('parseDomainListPage and parseDomainJournalsPage', () => {
+  const domHtml = `
+    <a href="https://asjp.cerist.dz/en/8_ComputerScience_1">Informatique</a>
+    <a href="https://asjp.cerist.dz/en/12_Economics,EconometricsandFinance_1">Economie</a>
+  `;
+  const list = parseDomainListPage(domHtml);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].id, 8);
+  assert.equal(list[0].path, '/en/8_ComputerScience_1');
+
+  const pageHtml = `
+    <div><a href="https://asjp.cerist.dz/en/PresentationRevue/1041">مجلة القانون</a></div>
+    <div><a href="https://asjp.cerist.dz/en/PresentationRevue/1004">مجلة الأعمال</a></div>
+    <ul class="pagination"><li><a href="https://asjp.cerist.dz/en/26_213_Loi_2">2</a></li></ul>
+  `;
+  const parsed = parseDomainJournalsPage(pageHtml);
+  assert.deepEqual(parsed.journals, [
+    { id: 1041, name: 'مجلة القانون' },
+    { id: 1004, name: 'مجلة الأعمال' },
+  ]);
+  assert.deepEqual(parsed.nextPages, ['/en/26_213_Loi_2']);
+});
+
+function seeded() {
+  const db = openDb(':memory:');
+  const specs = [
+    ['journal-fr.html', 960, 'health_bio'],
+    ['journal-ar.html', 867, 'humanities'],
+  ];
+  for (const [f, id, domain] of specs) {
+    const { journal, articles } = parseJournalPage(fx(f), id);
+    inTransaction(db, () => {
+      upsertJournal(db, { ...journal, domain });
+      articles.forEach((a) => upsertArticle(db, a));
+    });
+  }
+  return db;
+}
+
+test('search: Arabic variants, French accents, year/domain/lang/journal filters, OR fallback', () => {
+  const db = seeded();
+  assert.equal(search(db, { query: 'الاعلام الذكاء الاصطناعي' })[0].id, 300001);
+  assert.equal(search(db, { query: 'تزييف' })[0].id, 300002); // prefix match
+  assert.equal(search(db, { query: 'amelioration cerisier' })[0].id, 299679); // accent-insensitive
+  assert.equal(search(db, { query: 'steppiques', yearFrom: 2024 }).length, 0);
+  assert.equal(search(db, { query: 'steppiques', yearTo: 2024 })[0].id, 241982);
+  assert.ok(search(db, { query: 'cerisier bibliometrie' }).length >= 1); // OR fallback
+  assert.deepEqual(search(db, { query: '   ' }), []);
+
+  // Domain, journal, and language filtering
+  assert.equal(search(db, { query: 'الاعلام', domain: 'humanities' }).length, 2);
+  assert.equal(search(db, { query: 'الاعلام', domain: 'economics' }).length, 0);
+  assert.equal(search(db, { query: 'cerisier', lang: 'fr' }).length, 1);
+  assert.equal(search(db, { query: 'cerisier', lang: 'ar' }).length, 0);
+  assert.equal(search(db, { query: 'الاعلام', journalId: 867 }).length, 2);
+
+  // Domain & journal listings
+  const domains = listDomains(db);
+  assert.equal(domains.length, 2);
+  assert.equal(listJournals(db, { domain: 'humanities' }).length, 1);
+});
+
+test('upsert keeps abstract when a later listing crawl has none', () => {
+  const db = seeded();
+  const row = getArticle(db, 299679);
+  upsertArticle(db, { ...row, abstract: 'Résumé en français.' });
+  const { articles } = parseJournalPage(fx('journal-fr.html'), 960);
+  upsertArticle(db, articles.find((x) => x.id === 299679));
+  assert.equal(getArticle(db, 299679).abstract, 'Résumé en français.');
+  assert.equal(search(db, { query: 'résumé français' })[0].id, 299679);
+});
+
+test('citations: APA, BibTeX, and Arabic academic format', () => {
+  const row = { id: 7, title: 'A title', authors: 'Bedboudi Sihem; Ben Ali Karim', journal_name: 'Paradigmes', year: 2024, volume: '7', issue: '3', pages: '119-130', url: 'https://x/7' };
+  assert.equal(formatApa(row), 'Bedboudi, S., & Ben, A. K. (2024). A title. Paradigmes, 7(3), 119-130. https://x/7');
+  assert.match(formatBibtex(row), /@article\{Bedboudi2024_7,/);
+  assert.match(formatBibtex(row), /pages = \{119--130\}/);
+
+  const arRow = { id: 5957, title: 'آثار السياسة النقدية.', authors: 'رضا جاوحدو; عبد اللطيف بلغرسة', journal_name: 'مجلة العلوم الاقتصادية', year: 2002, volume: '1', issue: '1', pages: '169-185', url: 'https://asjp.cerist.dz/en/article/5957' };
+  const arCite = formatArabic(arRow);
+  assert.equal(arCite, 'رضا جاوحدو وعبد اللطيف بلغرسة، «آثار السياسة النقدية»، مجلة العلوم الاقتصادية، المجلد 1، العدد 1، 2002، ص ص 169-185. https://asjp.cerist.dz/en/article/5957');
+  assert.equal(formatCitation(arRow, 'arabic'), arCite);
+});
+
+test('research plan & literature review: concepts, adaptive plan style, and gap detection', async () => {
+  const db = seeded();
+  const concepts = extractConcepts('أثر الذكاء الاصطناعي على الإعلام في الجزائر');
+  assert.ok(concepts.some((c) => c.includes('الذكاء الاصطناعي')));
+
+  const plan = await prepareResearchPlan(db, {
+    title: 'أثر الذكاء الاصطناعي والبلوكشين على الإعلام في الجزائر',
+    domain: 'humanities',
+    level: 'master',
+    fetchAbstracts: false,
+  });
+  assert.equal(plan.plan_style, 'binary');
+  assert.ok(plan.articles.length >= 1);
+  assert.ok(plan.gaps.length >= 1, 'should report uncovered concepts like البلوكشين');
+  assert.match(plan.text, /ممنوع اختراع المراجع/);
+
+  const csPlan = await prepareResearchPlan(db, {
+    title: 'Deep Learning for Intrusion Detection',
+    domain: 'إعلام آلي',
+    level: 'phd',
+    fetchAbstracts: false,
+  });
+  assert.equal(csPlan.plan_style, 'scientific');
+
+  const review = await prepareLiteratureReview(db, {
+    articleIds: [300001, 300002, 999999],
+    topic: 'الذكاء الاصطناعي والإعلام',
+    fetchAbstracts: false,
+  });
+  assert.equal(review.articles.length, 2);
+  assert.deepEqual(review.missing_ids, [999999]);
+  assert.match(review.text, /جدول الدراسات السابقة/);
+});
