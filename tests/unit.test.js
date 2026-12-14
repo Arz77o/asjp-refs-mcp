@@ -6,7 +6,7 @@ import { cleanAuthors, cleanKeywords, parseArticlePage, parseDomainJournalsPage,
 import { formatApa, formatArabic, formatBibtex, formatCitation } from '../src/cite.js';
 import { cleanAndClassifyExisting, detailedStats, getArticle, inTransaction, listDomains, listJournals, openDb, search, upsertArticle, upsertJournal } from '../src/db.js';
 import { inferArticleDomain, resolveDomain } from '../src/domains.js';
-import { extractConcepts, prepareLiteratureReview, prepareResearchPlan } from '../src/research.js';
+import { extractConcepts, prepareLiteratureReview, prepareResearchPlan, selectBalancedAbstractTargets } from '../src/research.js';
 
 const fx = (f) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8');
 
@@ -231,11 +231,34 @@ test('IDF ranking, stop-word removal, academic synonyms, and article-level domai
   assert.ok(!groups.some((g) => g.primary === 'في'), 'Arabic stop word في must be stripped');
   assert.ok(groups[0].terms.includes('تدريب'), 'تكوين must expand to synonym تدريب');
 
-  // Multidisciplinary journal article classified at article level
+  // Multidisciplinary journal article classified at article level — without leaking arts/geology into economics!
   assert.equal(
     inferArticleDomain({ title: 'أهمية تكوين الموارد البشرية في ظل العولمة', journalName: 'المجلة الجزائرية للعلوم', journalDomain: 'cs_tech' }),
     'economics',
   );
+  assert.equal(
+    inferArticleDomain({ title: 'دور الفنون الجميلة في تكوين التربية الروحية والعلاج بالفن', journalName: 'الجميل', journalDomain: 'humanities' }),
+    'humanities',
+  );
+  assert.equal(
+    inferArticleDomain({ title: 'خامات المغنتيت مثال عن تكوينات حديدية طبقية الشكل', journalName: 'مجلة العلوم والتكنولوجيا', journalDomain: 'cs_tech' }),
+    'cs_tech',
+  );
+
+  // Balanced abstract selection picks full-title match first then alternates evenly across axes
+  const mockRanked = [
+    { id: 1, matchedFullTitle: true, matchedAxes: ['العنوان الكامل', 'التكوين', 'المؤسسات الاقتصادية'] },
+    { id: 2, matchedFullTitle: false, matchedAxes: ['المؤسسات الاقتصادية'] },
+    { id: 3, matchedFullTitle: false, matchedAxes: ['المؤسسات الاقتصادية'] },
+    { id: 4, matchedFullTitle: false, matchedAxes: ['المؤسسات الاقتصادية'] },
+    { id: 5, matchedFullTitle: false, matchedAxes: ['التكوين'] },
+    { id: 6, matchedFullTitle: false, matchedAxes: ['التكوين'] },
+    { id: 7, matchedFullTitle: false, matchedAxes: ['التكوين'] },
+  ];
+  const picked = selectBalancedAbstractTargets(mockRanked, ['التكوين', 'المؤسسات الاقتصادية'], 6).map((i) => mockRanked[i].id);
+  assert.equal(picked[0], 1, 'full-title hit must be first');
+  assert.ok(picked.includes(5) && picked.includes(6), 'must pick top articles from التكوين axis evenly');
+  assert.ok(picked.includes(2) && picked.includes(3), 'must pick top articles from المؤسسات الاقتصادية axis evenly');
 
   // IDF ensures rare target term ("التكوين"/"تدريب") outranks ubiquitous phrase ("المؤسسات الاقتصادية")
   for (const fts5 of [true, false]) {

@@ -20,7 +20,8 @@ export const DOMAINS = [
     ],
     cues: [
       'اقتصاد', 'تسيير', 'تسويق', 'محاسب', 'مالي', 'بنك', 'مصرف', 'جباي', 'ضريب', 'تدقيق', 'استثمار', 'موارد بشري',
-      'تكوين', 'تدريب', 'مقاول', 'رياده', 'تجاره', 'موسسه اقتصاد', 'تنافسيه', 'زبون', 'مستهلك', 'سوق', 'بورصه', 'حكمه', 'حوكمه',
+      'تكوين الموارد', 'تكوين العاملين', 'تكوين الموظفين', 'تدريب الموارد', 'تدريب العاملين', 'اداره الموارد',
+      'مقاول', 'رياده', 'تجاره', 'موسسه اقتصاد', 'تنافسيه', 'زبون', 'مستهلك', 'سوق', 'بورصه', 'حكمه', 'حوكمه',
       'تنميه اقتصاد', 'نمو اقتصاد', 'تضخم', 'نقدي', 'ميزانيه', 'ارباح', 'مخاطر مالي', 'مسووليه اجتماعي',
       'economi', 'management', 'marketing', 'finance', 'financ', 'comptab', 'audit', 'banqu', 'fiscal', 'entrepreneuriat', 'entreprise', 'ressources humaines',
     ],
@@ -63,7 +64,8 @@ export const DOMAINS = [
     cues: [
       'خوارزم', 'برمج', 'شبكات عصبي', 'تعلم الي', 'تعلم عميق', 'امن سيبراني', 'تشفير', 'قواعد بيانات', 'معالجه صور', 'حاسوب',
       'رياضيات', 'معادل', 'تفاضل', 'مصفوف', 'هندسه مدني', 'هندسه كهربائي', 'ميكانيك', 'طاقة متجدد', 'الكترونيك', 'انترنت الاشياء',
-      'algorithm', 'neural', 'machine learning', 'deep learning', 'software', 'cyber', 'iot', 'cloud', 'blockchain', 'mathemat', 'equation', 'optimiz', 'engineering', 'informatique', 'reseau',
+      'جيولوج', 'مغنتيت', 'خامات', 'معادن', 'صخور', 'فيزياء', 'كيمياء', 'خرسان', 'تكنولوجي', 'تقني',
+      'algorithm', 'neural', 'machine learning', 'deep learning', 'software', 'cyber', 'iot', 'cloud', 'blockchain', 'mathemat', 'equation', 'optimiz', 'engineering', 'informatique', 'reseau', 'geolog', 'mineral', 'physic', 'chemi',
     ],
   },
   {
@@ -84,7 +86,8 @@ export const DOMAINS = [
     cues: [
       'علم النفس', 'نفسي', 'سيكولوج', 'اجتماع', 'سوسيولوج', 'تربي', 'تعليمي', 'بيداغوج', 'تلميذ', 'مدرسه', 'اعلام', 'صحاف', 'اتصال',
       'تاريخ', 'حضار', 'فلسف', 'ادب', 'شعر', 'روايه', 'لساني', 'لغوي', 'ترجم', 'ارطوفونيا', 'ثقاف', 'تراث', 'اسره', 'طفل', 'شباب',
-      'psycholog', 'sociolog', 'pedagog', 'didact', 'education', 'linguist', 'litterat', 'histoire', 'philosoph', 'media', 'communication', 'orthophon',
+      'فنون', 'الفن', 'تشكيلي', 'مسرح', 'موسيقي', 'روحي', 'علاج بالفن', 'توجيه مدرسي',
+      'psycholog', 'sociolog', 'pedagog', 'didact', 'education', 'linguist', 'litterat', 'histoire', 'philosoph', 'media', 'communication', 'orthophon', 'arts',
     ],
   },
   {
@@ -118,11 +121,11 @@ export const STARTER_DOMAINS = ['economics', 'law', 'cs_tech', 'humanities'];
 const BY_SLUG = new Map(DOMAINS.map((d) => [d.slug, d]));
 
 const MULTIDISCIPLINARY_PATTERNS = [
-  /المجله الجزايريه للعلوم/i,
+  /المجله الجزايريه للعلوم$/i,
   /للبحوث والدراسات$/i,
   /للدراسات والبحوث$/i,
   /^(africa|ussnan|الجميل|البشري|امنير|اكاديميا|academia)/i,
-  /مجله العلوم(?:\s|$)/i,
+  /افاق المعارف/i,
 ];
 
 export function isMultidisciplinaryJournal(journalName = '') {
@@ -159,10 +162,10 @@ export function inferArticleDomain({ title = '', keywords = '', abstract = '', j
   }
 
   const resolvedJournal = journalDomain ? resolveDomain(journalDomain) : null;
-  if (!resolvedJournal) return bestScore >= 1 ? bestSlug : null;
-  if (isMultidisciplinaryJournal(journalName) && bestScore >= 1) return bestSlug;
-  // Even for tagged journals, if article has an overwhelming distinct domain signal, classify cleanly
-  if (bestSlug && bestSlug !== resolvedJournal && bestScore >= 3 && bestScore >= secondScore + 2) {
+  if (!resolvedJournal) return bestScore >= 2 && bestScore > secondScore ? bestSlug : null;
+  if (isMultidisciplinaryJournal(journalName) && bestScore >= 2 && bestScore > secondScore) return bestSlug;
+  // For specialized journals, only override on an overwhelming, unambiguous distinct domain signal
+  if (bestSlug && bestSlug !== resolvedJournal && bestScore >= 4 && bestScore >= secondScore + 2) {
     return bestSlug;
   }
   return resolvedJournal;

@@ -121,8 +121,12 @@ export async function prepareResearchPlan(
         conceptHits.set(q.label, existing);
       }
       for (const r of rows) {
-        if (!byId.has(r.id)) byId.set(r.id, { ...r, matchedAxes: [] });
+        if (!byId.has(r.id)) {
+          byId.set(r.id, { ...r, matchedAxes: [], matchedFullTitle: false, bestScore: r.score ?? 0 });
+        }
         const entry = byId.get(r.id);
+        if (q.label === 'العنوان الكامل') entry.matchedFullTitle = true;
+        if ((r.score ?? 0) < entry.bestScore) entry.bestScore = r.score ?? 0;
         if (!entry.matchedAxes.includes(q.label)) entry.matchedAxes.push(q.label);
       }
     }
@@ -150,8 +154,11 @@ export async function prepareResearchPlan(
             set.add(r.id);
             conceptHits.set(qText, set);
           }
-          if (!byId.has(r.id)) byId.set(r.id, { ...r, matchedAxes: [] });
+          if (!byId.has(r.id)) {
+            byId.set(r.id, { ...r, matchedAxes: [], matchedFullTitle: !concepts.includes(qText), bestScore: -10 });
+          }
           const entry = byId.get(r.id);
+          if (!concepts.includes(qText)) entry.matchedFullTitle = true;
           const axisLabel = concepts.includes(qText) ? `${qText} (ASJP الحي)` : 'العنوان الكامل (ASJP الحي)';
           if (!entry.matchedAxes.includes(axisLabel)) entry.matchedAxes.push(axisLabel);
         }
@@ -161,22 +168,64 @@ export async function prepareResearchPlan(
     }
   }
 
-  // Rank articles: articles matching more axes + newer years come first
-  const ranked = [...byId.values()]
-    .sort((a, b) => b.matchedAxes.length - a.matchedAxes.length || (b.year ?? 0) - (a.year ?? 0))
-    .slice(0, 15);
+  // Rank articles: multi-axis / full-title matches first, then relevance score, then year
+  const compareArticles = (a, b) =>
+    Number(b.matchedFullTitle) - Number(a.matchedFullTitle) ||
+    b.matchedAxes.length - a.matchedAxes.length ||
+    (a.bestScore ?? 0) - (b.bestScore ?? 0) ||
+    (b.year ?? 0) - (a.year ?? 0);
 
-  // Enrich top articles with live abstracts when missing
+  const allCandidates = [...byId.values()].sort(compareArticles);
+
+  // Build a balanced top-15 list: multi-axis/full-title matches first, then round-robin per concept axis
+  const ranked = [];
+  const pickedIds = new Set();
+  const pushItem = (item) => {
+    if (!item || pickedIds.has(item.id)) return false;
+    pickedIds.add(item.id);
+    ranked.push(item);
+    return true;
+  };
+
+  for (const a of allCandidates) {
+    if (ranked.length >= 6) break;
+    if (a.matchedFullTitle || a.matchedAxes.length >= 2) pushItem(a);
+  }
+  const conceptQueues = concepts.map((c) =>
+    allCandidates.filter((a) => a.matchedAxes.some((ax) => ax === c || ax.startsWith(`${c} (`))),
+  );
+  let madeProgress = true;
+  while (ranked.length < 15 && madeProgress) {
+    madeProgress = false;
+    for (const q of conceptQueues) {
+      const next = q.find((a) => !pickedIds.has(a.id));
+      if (next && pushItem(next)) {
+        madeProgress = true;
+        if (ranked.length >= 15) break;
+      }
+    }
+  }
+  for (const a of allCandidates) {
+    if (ranked.length >= 15) break;
+    pushItem(a);
+  }
+
+  // Select up to maxAbstracts articles for live abstract enrichment in a balanced way:
+  // priority for full-title/multi-axis hits, then round-robin evenly across every concept axis.
+  const abstractOrder = selectBalancedAbstractTargets(ranked, concepts, maxAbstracts);
+
+  // Enrich selected balanced targets with live abstracts when missing
   let enrichedCount = 0;
-  if (fetchAbstracts && ranked.length) {
+  if (fetchAbstracts && abstractOrder.length) {
     const httpClient = client ?? new AsjpClient({ delayMs: 800 });
-    for (let i = 0; i < ranked.length && enrichedCount < maxAbstracts; i++) {
-      const a = ranked[i];
+    for (const idx of abstractOrder) {
+      if (enrichedCount >= maxAbstracts) break;
+      const a = ranked[idx];
       if (!a.abstract && !a.detail_at) {
         try {
           const updated = await fetchArticleDetails(db, a.id, httpClient);
           if (updated) {
-            ranked[i] = { ...updated, matchedAxes: a.matchedAxes };
+            ranked[idx] = { ...updated, matchedAxes: a.matchedAxes, matchedFullTitle: a.matchedFullTitle, bestScore: a.bestScore };
             enrichedCount++;
           }
         } catch {
@@ -259,6 +308,52 @@ export async function prepareResearchPlan(
     articles: ranked,
     text: lines.join('\n'),
   };
+}
+
+/**
+ * Pick indices in `ranked` to enrich with abstracts:
+ * 1. Top full-title / multi-axis hits first (up to 2 slots)
+ * 2. Round-robin evenly across every concept axis so no single axis starves another
+ * 3. Fill any remaining slots in ranked order
+ */
+export function selectBalancedAbstractTargets(ranked, concepts = [], maxAbstracts = 6) {
+  const chosen = [];
+  const used = new Set();
+  const pick = (idx) => {
+    if (idx < 0 || idx >= ranked.length || used.has(idx) || chosen.length >= maxAbstracts) return false;
+    used.add(idx);
+    chosen.push(idx);
+    return true;
+  };
+
+  // Priority 1: full-title or multi-axis matches (up to 2 slots so concept round-robin still gets fair budget)
+  const multiBudget = Math.min(2, maxAbstracts);
+  for (let i = 0; i < ranked.length && chosen.length < multiBudget; i++) {
+    if (ranked[i].matchedFullTitle || (ranked[i].matchedAxes?.length ?? 0) >= 2) pick(i);
+  }
+
+  // Priority 2: round-robin evenly across every concept axis
+  const queues = concepts.map((c) =>
+    ranked
+      .map((a, idx) => ({ a, idx }))
+      .filter(({ a }) => (a.matchedAxes ?? []).some((ax) => ax === c || ax.startsWith(`${c} (`)))
+      .map(({ idx }) => idx),
+  );
+  let progressed = true;
+  while (chosen.length < maxAbstracts && progressed) {
+    progressed = false;
+    for (const q of queues) {
+      const next = q.find((idx) => !used.has(idx));
+      if (next !== undefined && pick(next)) {
+        progressed = true;
+        if (chosen.length >= maxAbstracts) break;
+      }
+    }
+  }
+
+  // Priority 3: fill remaining slots in ranked order
+  for (let i = 0; i < ranked.length && chosen.length < maxAbstracts; i++) pick(i);
+  return chosen;
 }
 
 /**
