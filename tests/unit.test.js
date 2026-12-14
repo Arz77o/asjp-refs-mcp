@@ -205,6 +205,16 @@ test('research plan & literature review: concepts, adaptive plan style, and gap 
 test('data cleaning: duplicate authors, broken Arabic keywords, and live search HTML', () => {
   assert.equal(cleanAuthors('رقام ليندة; رقام ليندة; علي محمد'), 'رقام ليندة; علي محمد');
   assert.equal(cleanKeywords('المسؤ ; لية الاجتماعية; التنمية المستدامة,;'), 'المسؤولية الاجتماعية; التنمية المستدامة');
+  assert.equal(
+    cleanKeywords('المقا ; لة الصناعة التقليدية ; التدريب ; التك ; ين ; الجزائر'),
+    'المقاولة الصناعة التقليدية; التدريب; التكوين; الجزائر',
+  );
+  assert.equal(
+    cleanKeywords('التس ; يق ; الحك ; مة ; التم ; يل ; القان ; ن ; التكن ; لوجيا ; التح ; ل الرقمي'),
+    'التسويق; الحكومة; التمويل; القانون; التكنولوجيا; التحول الرقمي',
+  );
+  // Valid short standalone keywords must NOT be falsely merged
+  assert.equal(cleanKeywords('سياسة; فن; طب; تدريب; تكوين; الجزائر'), 'سياسة; فن; طب; تدريب; تكوين; الجزائر');
 
   const liveHtml = `
     <table>

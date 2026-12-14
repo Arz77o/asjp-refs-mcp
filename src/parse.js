@@ -32,18 +32,22 @@ export function cleanAuthors(raw) {
 
 /**
  * Clean & repair ASJP keyword strings:
- * - repairs broken mid-word Arabic punctuation like "المسؤ ; لية" -> "المسؤولية"
- * - splits on ; ، , and deduplicates
+ * - repairs ASJP's upstream server bug where the Arabic letter "و" inside words was replaced
+ *   with " ; " (e.g. "المقا ; لة" -> "المقاولة", "التك ; ين" -> "التكوين", "المسؤ ; لية" -> "المسؤولية")
+ * - splits on ; ؛ ، , and deduplicates
  * - drops stray 1-character noise fragments
  */
+const BROKEN_WAW_SUFFIX =
+  '(?:لوجي[ةا]?|ماتي?ة?|لي[ةا]|يات|رين|رات|لات|نات|دات|ل[ةي]|ين|ي[ةقردلمعفس]|د[ةي]|م[ةي]|ون|ات|ني[ة]?|ري[ة]?|تي[ة]?|قي[ة]?|بي[ة]?|[أإآا-ية])';
+const BROKEN_WAW_RX = new RegExp(`([أإآا-ي]{2,})\\s*[;؛]\\s*(${BROKEN_WAW_SUFFIX})(?=$|[\\s;؛،,])`, 'gu');
+
 export function cleanKeywords(raw) {
   if (!raw) return null;
-  // Repair broken Arabic words where ';' or ',' accidentally replaced 'و' inside words like المسؤولية
   let text = String(raw)
-    .replace(/([أإآا-ي]ؤ)\s*[;،,]\s*([أإآا-ي]{2,})/gu, '$1و$2')
-    .replace(/([أإآا-ي]{2,})\s*;\s*(لية\b|يات\b|ية\b)/gu, '$1و$2');
+    .replace(/([أإآا-ي]ؤ)\s*[;؛،,]\s*([أإآا-ي]{2,})/gu, '$1و$2')
+    .replace(BROKEN_WAW_RX, '$1و$2');
 
-  const parts = text.split(/[;،,]/).map(clean).filter((p) => p.length >= 2);
+  const parts = text.split(/[;؛،,\n]+/).map(clean).filter((p) => p.length >= 2);
   const out = [];
   const seen = new Set();
   for (const p of parts) {
