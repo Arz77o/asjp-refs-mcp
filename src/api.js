@@ -123,6 +123,7 @@ function renderLandingPage(req, dbStats, domains) {
   <div class="card">
     <h2>واجهة REST API</h2>
     <pre>GET ${origin}/health
+GET ${origin}/stats
 GET ${origin}/domains
 GET ${origin}/journals?domain=economics
 GET ${origin}/search?q=التسويق&amp;domain=economics&amp;limit=5
@@ -130,6 +131,12 @@ GET ${origin}/article/301015
 GET ${origin}/cite/301015?style=arabic
 GET ${origin}/plan?title=التسويق الإلكتروني في المؤسسات الجزائرية&amp;domain=economics&amp;level=master</pre>
   </div>
+
+  <footer style="margin-top:2rem;font-size:.9rem;color:#555;text-align:center">
+    تطوير: <strong>Arbouz Abderrahmane</strong> ·
+    <a href="https://github.com/Arz77o/asjp-refs-mcp" target="_blank" rel="noopener">GitHub</a> ·
+    للاستخدام الأكاديمي وغير التجاري المجاني فقط (PolyForm Noncommercial 1.0.0)
+  </footer>
 </body>
 </html>`;
 }

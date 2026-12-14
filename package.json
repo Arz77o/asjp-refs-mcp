@@ -2,6 +2,8 @@
   "name": "asjp-refs-mcp",
   "version": "0.3.0",
   "description": "Local and remote-ready index of ASJP (Algerian Scientific Journal Platform) article metadata, exposed as an MCP server (stdio + Streamable HTTP) and REST API",
+  "author": "Arbouz Abderrahmane (https://github.com/Arz77o)",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "private": true,
   "engines": { "node": ">=22.13" },
