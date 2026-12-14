@@ -1,5 +1,5 @@
 // Grounded research plan preparation & literature review matrix assembly over real ASJP metadata.
-import { AsjpClient, fetchArticleDetails } from './asjp.js';
+import { AsjpClient, fetchArticleDetails, liveSearchAndCache } from './asjp.js';
 import { getArticlesByIds, search } from './db.js';
 import { domainLabel, getDomainInfo, resolveDomain } from './domains.js';
 import { renderResult } from './format.js';
@@ -129,9 +129,36 @@ export async function prepareResearchPlan(
   };
 
   runBatch(true);
-  if (byId.size === 0 && requestedDomain) {
+  if (byId.size < 3 && requestedDomain) {
     usedFallbackCrossDomain = true;
     runBatch(false);
+  }
+
+  // Optional live ASJP fallback for completely missing concepts when network access is allowed
+  let liveFallbackHits = 0;
+  if (fetchAbstracts) {
+    const httpClient = client ?? new AsjpClient({ delayMs: 800 });
+    const missingConcepts = concepts.filter((c) => (conceptHits.get(c)?.size ?? 0) === 0).slice(0, 2);
+    const liveTargets = byId.size === 0 ? [title, ...missingConcepts.slice(0, 1)] : missingConcepts;
+    for (const qText of liveTargets) {
+      try {
+        const liveRows = await liveSearchAndCache(db, qText, { limit: 4, client: httpClient });
+        for (const r of liveRows) {
+          liveFallbackHits++;
+          if (concepts.includes(qText)) {
+            const set = conceptHits.get(qText) ?? new Set();
+            set.add(r.id);
+            conceptHits.set(qText, set);
+          }
+          if (!byId.has(r.id)) byId.set(r.id, { ...r, matchedAxes: [] });
+          const entry = byId.get(r.id);
+          const axisLabel = concepts.includes(qText) ? `${qText} (ASJP الحي)` : 'العنوان الكامل (ASJP الحي)';
+          if (!entry.matchedAxes.includes(axisLabel)) entry.matchedAxes.push(axisLabel);
+        }
+      } catch {
+        // Offline / unreachable: proceed cleanly with local results
+      }
+    }
   }
 
   // Rank articles: articles matching more axes + newer years come first
@@ -190,7 +217,10 @@ export async function prepareResearchPlan(
     `- **إجمالي المراجع الحقيقية المسترجعة:** ${ranked.length} (منها ${ranked.filter((a) => a.abstract).length} بملخصات كاملة)`,
   ];
   if (usedFallbackCrossDomain) {
-    lines.push(`- **تنبيه التخصص:** لم تُوجد نتائج داخل تخصص "${domainLabel(requestedDomain)}"، فتم توسيع البحث ليشمل بقية التخصصات المفهرسة.`);
+    lines.push(`- **تنبيه التخصص:** كانت النتائج قليلة داخل تخصص "${domainLabel(requestedDomain)}"، فتم توسيع البحث تلقائياً ليشمل المجلات متعددة التخصصات وبقية التخصصات.`);
+  }
+  if (liveFallbackHits > 0) {
+    lines.push(`- **البحث الحي في ASJP:** تم استكمال المحاور الناقصة بـ ${liveFallbackHits} مرجعاً إضافياً مباشراً من موقع ASJP الحي وحفظها في الفهرس.`);
   }
 
   lines.push(`\n## تغطية محاور العنوان وتحليل الفجوات`);

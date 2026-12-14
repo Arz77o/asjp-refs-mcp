@@ -1,21 +1,58 @@
-// HTML parsers for ASJP pages. Written from the page structure observed on
-// /en/Articles/{journalId} and /en/article/{articleId}. Selectors are deliberately tolerant,
-// but they have NOT been validated against the live HTML yet: run `npm run crawl -- --journals <id>`
-// on a machine that can reach the site and check the output.
+// HTML parsers & data cleaners for ASJP pages (journals, articles, domains, and live search).
 import * as cheerio from 'cheerio';
-import { hasArabic } from './normalize.js';
+import { hasArabic, normalize } from './normalize.js';
 
 const BASE = 'https://asjp.cerist.dz';
-const clean = (s = '') => s.replace(/\s+/g, ' ').trim();
+const clean = (s = '') => String(s ?? '').replace(/\s+/g, ' ').trim();
 
 function toIso(dmy) {
   const m = /(\d{2})-(\d{2})-(\d{4})/.exec(dmy);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
 }
 
-function guessLang(title) {
+export function guessLang(title) {
   if (hasArabic(title)) return 'ar';
   return /\b(le|la|les|des|du|de|et|pour|dans|une|un|sur|au|aux)\b/i.test(title) ? 'fr' : 'en';
+}
+
+/** Deduplicate and normalize author lists (fixes ASJP duplicates like "رقام ليندة; رقام ليندة"). */
+export function cleanAuthors(raw) {
+  if (!raw) return null;
+  const parts = String(raw).split(/[;،,]/).map(clean).filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (const p of parts) {
+    const key = normalize(p);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out.length ? out.join('; ') : null;
+}
+
+/**
+ * Clean & repair ASJP keyword strings:
+ * - repairs broken mid-word Arabic punctuation like "المسؤ ; لية" -> "المسؤولية"
+ * - splits on ; ، , and deduplicates
+ * - drops stray 1-character noise fragments
+ */
+export function cleanKeywords(raw) {
+  if (!raw) return null;
+  // Repair broken Arabic words where ';' or ',' accidentally replaced 'و' inside words like المسؤولية
+  let text = String(raw)
+    .replace(/([أإآا-ي]ؤ)\s*[;،,]\s*([أإآا-ي]{2,})/gu, '$1و$2')
+    .replace(/([أإآا-ي]{2,})\s*;\s*(لية\b|يات\b|ية\b)/gu, '$1و$2');
+
+  const parts = text.split(/[;،,]/).map(clean).filter((p) => p.length >= 2);
+  const out = [];
+  const seen = new Set();
+  for (const p of parts) {
+    const key = normalize(p);
+    if (!key || key.length < 2 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out.length ? out.join('; ') : null;
 }
 
 const LABELS = /(Received date|Date de r[ée]ception|Date de publication|Publication date|تاريخ الارسال|تاريخ الإرسال|تاريخ النشر|\bpages\b|\bص\s+\d)/i;
@@ -50,7 +87,7 @@ export function parseJournalPage(html, journalId) {
     const rest = text.replace(title, '').trim();
     const cut = rest.search(LABELS);
     const authorPart = cut === -1 ? rest : rest.slice(0, cut);
-    const authors = authorPart.split(/[,،]/).map(clean).filter(Boolean).join('; ');
+    const authors = cleanAuthors(authorPart);
 
     const dates = [...rest.matchAll(/\d{2}-\d{2}-\d{4}/g)].map((m) => m[0]);
     const pubDate = dates.length ? toIso(dates[dates.length - 1]) : null;
@@ -61,7 +98,7 @@ export function parseJournalPage(html, journalId) {
       journal_id: journal.id,
       journal_name: journal.name,
       title,
-      authors: authors || null,
+      authors,
       volume,
       issue,
       year: pubDate ? Number(pubDate.slice(0, 4)) : volumeYear ? Number(volumeYear) : null,
@@ -90,10 +127,9 @@ export function parseArticlePage(html) {
   if (!abstract) abstract = clean(meta($, 'description') ?? '') || null;
   if (abstract && abstract.length > 4000) abstract = abstract.slice(0, 4000);
 
-  const kw = meta($, 'citation_keywords');
   return {
     abstract,
-    keywords: kw ? kw.split(/[;،,]/).map(clean).filter(Boolean).join('; ') : null,
+    keywords: cleanKeywords(meta($, 'citation_keywords')),
     issn: meta($, 'citation_issn') ?? null,
     pdf_url: meta($, 'citation_pdf_url') ?? null,
     lang: meta($, 'citation_language') ?? null,
@@ -142,4 +178,76 @@ export function parseDomainJournalsPage(html) {
     nextPages.push(path);
   });
   return { journals, nextPages };
+}
+
+/** Parse ASJP's live general search HTML (/en/rechercheGeneral) into article objects. */
+export function parseLiveSearchPage(html) {
+  const $ = cheerio.load(html);
+  const articles = [];
+  const seen = new Set();
+
+  $('table').each((_, tbl) => {
+    const link = $(tbl).find('a[href*="/article/"]').first();
+    const id = /\/article\/(\d+)/.exec(link.attr('href') ?? '')?.[1];
+    if (!id || seen.has(id)) return;
+    const title = clean(link.text());
+    if (!title || title.length < 4) return;
+    seen.add(id);
+
+    let abstract = null;
+    let authors = null;
+    let journal_name = null;
+    let journal_id = null;
+    let year = null;
+    let pub_date = null;
+
+    $(tbl).find('tbody tr').each((__, tr) => {
+      const label = clean($(tr).find('th').first().text());
+      const cell = $(tr).find('td').first();
+      if (!cell.length) return;
+      cell.find('oooo.point').remove();
+      const val = clean(cell.text());
+      if (/^(الملخص|ملخص|abstract|r[ée]sum[ée])/i.test(label) && val) {
+        abstract = val.slice(0, 4000);
+      } else if (/^(المؤلف|المؤلفون|author|auteur)/i.test(label) && val) {
+        authors = cleanAuthors(val);
+      } else if (/^(المجلة|journal|revue)/i.test(label) && val) {
+        journal_name = val;
+        const jHref = cell.find('a[href*="PresentationRevue/"], a[href*="Articles/"]').attr('href') ?? '';
+        const jId = /(?:PresentationRevue|Articles)\/(\d+)/.exec(jHref)?.[1];
+        if (jId) journal_id = Number(jId);
+      } else if (/^(تاريخ|date|ann[ée]e|year)/i.test(label) && val) {
+        pub_date = toIso(val);
+        year = pub_date ? Number(pub_date.slice(0, 4)) : Number(/\b(19|20)\d{2}\b/.exec(val)?.[0] ?? 0) || null;
+      }
+    });
+
+    if (!journal_name) {
+      const jLink = $(tbl).find('a[href*="PresentationRevue/"], a[href*="Articles/"]').first();
+      if (jLink.length) {
+        journal_name = clean(jLink.text()) || null;
+        const jId = /(?:PresentationRevue|Articles)\/(\d+)/.exec(jLink.attr('href') ?? '')?.[1];
+        if (jId) journal_id = Number(jId);
+      }
+    }
+    if (!year) {
+      const mY = /\b(19|20)\d{2}\b/.exec($(tbl).text());
+      if (mY) year = Number(mY[0]);
+    }
+
+    articles.push({
+      id: Number(id),
+      journal_id,
+      journal_name,
+      title,
+      authors,
+      year,
+      pub_date,
+      lang: guessLang(title),
+      abstract,
+      url: `${BASE}/en/article/${id}`,
+    });
+  });
+
+  return articles;
 }

@@ -20,7 +20,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { CITE_NOTE, formatCitation } from './cite.js';
-import { ensureDbReady, getArticle, listDomains, listJournals, openDb, search, stats } from './db.js';
+import { detailedStats, ensureDbReady, getArticle, listDomains, listJournals, openDb, search, stats } from './db.js';
 import { createMcpServer } from './mcp.js';
 import { prepareResearchPlan } from './research.js';
 
@@ -117,7 +117,7 @@ function renderLandingPage(req, dbStats, domains) {
     <h2>الربط المباشر بـ Claude (Remote MCP)</h2>
     <p>في <strong>Claude.ai</strong> أو <strong>Claude Desktop</strong>: افتح <em>Settings ← Connectors ← Add custom connector</em> وضع هذا الرابط:</p>
     <pre>${mcpUrl}</pre>
-    <p>الأدوات المتاحة: <code>search_references</code> · <code>get_article</code> · <code>get_citation</code> (APA / BibTeX / عربي) · <code>list_domains</code> · <code>list_journals</code> · <code>prepare_research_plan</code> · <code>prepare_literature_review</code>.</p>
+    <p>الأدوات المتاحة: <code>get_index_stats</code> · <code>search_references</code> · <code>get_article</code> · <code>get_citation</code> (APA / BibTeX / عربي) · <code>list_domains</code> · <code>list_journals</code> · <code>prepare_research_plan</code> · <code>prepare_literature_review</code>.</p>
   </div>
 
   <div class="card">
@@ -169,7 +169,10 @@ export function createAppHandler(
       return;
     }
     if (u.pathname === '/health' && req.method === 'GET') {
-      return sendJson(200, { ok: true, ...stats(db) });
+      return sendJson(200, { ok: true, ...stats(db), fts5_enabled: Boolean(db._hasFts5) });
+    }
+    if (u.pathname === '/stats' && req.method === 'GET') {
+      return sendJson(200, detailedStats(db));
     }
 
     // Rate limit per IP

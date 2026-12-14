@@ -67,8 +67,11 @@ test('MCP server over stdio: initialize, list tools & prompts, call all new tool
     const tools = await rpc('tools/list', {});
     assert.deepEqual(
       tools.result.tools.map((t) => t.name).sort(),
-      ['get_article', 'get_citation', 'list_domains', 'list_journals', 'prepare_literature_review', 'prepare_research_plan', 'search_references'],
+      ['get_article', 'get_citation', 'get_index_stats', 'list_domains', 'list_journals', 'prepare_literature_review', 'prepare_research_plan', 'search_references'],
     );
+
+    const idxStats = await rpc('tools/call', { name: 'get_index_stats', arguments: {} });
+    assert.match(idxStats.result.content[0].text, /إجمالي المقالات: 5/);
 
     const prompts = await rpc('prompts/list', {});
     assert.deepEqual(
@@ -134,6 +137,9 @@ test('Unified HTTP server: landing, health, REST API, Remote MCP (/mcp), API key
     const health = await (await fetch(`${base}/health`)).json();
     assert.equal(health.ok, true);
     assert.equal(health.articles, 5);
+    const st = await (await fetch(`${base}/stats`, { headers: { 'x-api-key': 'secret' } })).json();
+    assert.equal(st.articles, 5);
+    assert.ok(Array.isArray(st.by_domain));
 
     // Auth enforced on API and MCP
     assert.equal((await fetch(`${base}/search?q=cerisier`)).status, 401);

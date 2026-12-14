@@ -1,6 +1,6 @@
 {
   "name": "asjp-refs-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local and remote-ready index of ASJP (Algerian Scientific Journal Platform) article metadata, exposed as an MCP server (stdio + Streamable HTTP) and REST API",
   "type": "module",
   "private": true,

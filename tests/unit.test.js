@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { normalize } from '../src/normalize.js';
-import { parseArticlePage, parseDomainJournalsPage, parseDomainListPage, parseJournalPage } from '../src/parse.js';
+import { normalize, queryGroups } from '../src/normalize.js';
+import { cleanAuthors, cleanKeywords, parseArticlePage, parseDomainJournalsPage, parseDomainListPage, parseJournalPage, parseLiveSearchPage } from '../src/parse.js';
 import { formatApa, formatArabic, formatBibtex, formatCitation } from '../src/cite.js';
-import { getArticle, inTransaction, listDomains, listJournals, openDb, search, upsertArticle, upsertJournal } from '../src/db.js';
-import { resolveDomain } from '../src/domains.js';
+import { cleanAndClassifyExisting, detailedStats, getArticle, inTransaction, listDomains, listJournals, openDb, search, upsertArticle, upsertJournal } from '../src/db.js';
+import { inferArticleDomain, resolveDomain } from '../src/domains.js';
 import { extractConcepts, prepareLiteratureReview, prepareResearchPlan } from '../src/research.js';
 
 const fx = (f) => readFileSync(new URL(`./fixtures/${f}`, import.meta.url), 'utf8');
@@ -200,4 +200,78 @@ test('research plan & literature review: concepts, adaptive plan style, and gap 
   assert.equal(review.articles.length, 2);
   assert.deepEqual(review.missing_ids, [999999]);
   assert.match(review.text, /جدول الدراسات السابقة/);
+});
+
+test('data cleaning: duplicate authors, broken Arabic keywords, and live search HTML', () => {
+  assert.equal(cleanAuthors('رقام ليندة; رقام ليندة; علي محمد'), 'رقام ليندة; علي محمد');
+  assert.equal(cleanKeywords('المسؤ ; لية الاجتماعية; التنمية المستدامة,;'), 'المسؤولية الاجتماعية; التنمية المستدامة');
+
+  const liveHtml = `
+    <table>
+      <thead><tr><th><h4><a href="https://asjp.cerist.dz/en/article/158081">إدارة <span class="surligne1">الموارد</span> البشرية</a></h4></th></tr></thead>
+      <tbody>
+        <tr><th>الملخص</th><td><p>ملخص الدراسة <oooo class="point">....</oooo> حول التكوين في المؤسسات.</p></td></tr>
+        <tr><th>المؤلف</th><td>أحمد بن علي</td></tr>
+        <tr><th>المجلة</th><td><a href="https://asjp.cerist.dz/en/PresentationRevue/63">مجلة العلوم الاقتصادية</a></td></tr>
+        <tr><th>تاريخ النشر</th><td>15-05-2024</td></tr>
+      </tbody>
+    </table>
+  `;
+  const parsed = parseLiveSearchPage(liveHtml);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].id, 158081);
+  assert.equal(parsed[0].year, 2024);
+  assert.equal(parsed[0].journal_id, 63);
+  assert.match(parsed[0].abstract, /التكوين/);
+});
+
+test('IDF ranking, stop-word removal, academic synonyms, and article-level domain classification', () => {
+  // Stop words removed & synonyms expanded
+  const groups = queryGroups('التكوين في المؤسسات الاقتصادية');
+  assert.ok(!groups.some((g) => g.primary === 'في'), 'Arabic stop word في must be stripped');
+  assert.ok(groups[0].terms.includes('تدريب'), 'تكوين must expand to synonym تدريب');
+
+  // Multidisciplinary journal article classified at article level
+  assert.equal(
+    inferArticleDomain({ title: 'أهمية تكوين الموارد البشرية في ظل العولمة', journalName: 'المجلة الجزائرية للعلوم', journalDomain: 'cs_tech' }),
+    'economics',
+  );
+
+  // IDF ensures rare target term ("التكوين"/"تدريب") outranks ubiquitous phrase ("المؤسسات الاقتصادية")
+  for (const fts5 of [true, false]) {
+    const db = openDb(':memory:', { fts5 });
+    upsertJournal(db, { id: 63, name: 'مجلة العلوم الاقتصادية', domain: 'economics' });
+    upsertJournal(db, { id: 982, name: 'المجلة الجزائرية للعلوم', domain: 'cs_tech' });
+    inTransaction(db, () => {
+      for (let i = 1; i <= 6; i++) {
+        upsertArticle(db, {
+          id: i, journal_id: 63, journal_name: 'مجلة العلوم الاقتصادية',
+          title: `الامتثال الجبائي في المؤسسات الاقتصادية الجزائرية ${i}`, year: 2024, lang: 'ar', url: `https://x/${i}`,
+        });
+      }
+      upsertArticle(db, {
+        id: 256427, journal_id: 982, journal_name: 'المجلة الجزائرية للعلوم',
+        title: 'أهمية تكوين الموارد البشرية في ظل العولمة', year: 2023, lang: 'ar', url: 'https://x/256427',
+      });
+      upsertArticle(db, {
+        id: 500, journal_id: 63, journal_name: 'مجلة العلوم الاقتصادية',
+        title: 'أثر تدريب العاملين على أداء المؤسسات الاقتصادية', year: 2025, lang: 'ar', url: 'https://x/500',
+      });
+    });
+
+    // Article 256427 should be classified as economics despite being in cs_tech journal
+    assert.equal(getArticle(db, 256427).domain, 'economics');
+
+    // Searching "التكوين في المؤسسات الاقتصادية" must rank article 500 (تدريب + المؤسسات الاقتصادية) #1!
+    const res = search(db, { query: 'التكوين في المؤسسات الاقتصادية', domain: 'economics', limit: 3 });
+    assert.equal(res[0].id, 500);
+
+    // detailedStats returns complete breakdown
+    const ds = detailedStats(db);
+    assert.equal(ds.articles, 8);
+    assert.equal(ds.by_domain.find((d) => d.slug === 'economics').articles, 8);
+
+    // cleanAndClassifyExisting cleans cleanly
+    assert.equal(typeof cleanAndClassifyExisting(db), 'number');
+  }
 });

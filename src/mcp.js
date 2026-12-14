@@ -1,9 +1,9 @@
 // Shared MCP server definition used by BOTH local stdio (src/server.js) and Remote HTTP MCP (src/api.js).
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { fetchArticleDetails } from './asjp.js';
+import { fetchArticleDetails, liveSearchAndCache } from './asjp.js';
 import { CITE_NOTE, formatCitation } from './cite.js';
-import { getArticle, listDomains, listJournals, search, stats } from './db.js';
+import { detailedStats, getArticle, listDomains, listJournals, search, stats } from './db.js';
 import { domainLabel } from './domains.js';
 import { renderResult } from './format.js';
 import { prepareLiteratureReview, prepareResearchPlan } from './research.js';
@@ -15,7 +15,7 @@ const text = (t, isError = false) => ({
 
 export function createMcpServer(db, { client } = {}) {
   const server = new McpServer(
-    { name: 'asjp-references', version: '0.2.0' },
+    { name: 'asjp-references', version: '0.3.0' },
     {
       instructions:
         'Searches a local/hosted index of Algerian academic articles from ASJP (asjp.cerist.dz), mostly Arabic, French and English. ' +
@@ -26,36 +26,93 @@ export function createMcpServer(db, { client } = {}) {
   );
 
   server.registerTool(
+    'get_index_stats',
+    {
+      description:
+        'Get live coverage statistics of the ASJP index: total articles, journals, abstracts count, publication year range, language breakdown, and per-domain counts. Use this to understand index coverage limits.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      const s = detailedStats(db);
+      const yr = s.year_range ? `${s.year_range.from}–${s.year_range.to}` : 'غير متوفر';
+      const langLine = Object.entries(s.languages).map(([k, v]) => `${k}: ${v}`).join(' | ') || 'لا يوجد';
+      const domLines = s.by_domain.map((d) => `  - ${d.slug} (${d.name_ar}): ${d.articles} مقال في ${d.journals} مجلة`);
+      return text(
+        [
+          `إحصائيات فهرس ASJP الحالي:`,
+          `- إجمالي المقالات: ${s.articles} (منها ${s.with_abstracts} بملخص محفوظ)`,
+          `- إجمالي المجلات: ${s.journals}`,
+          `- النطاق الزمني: ${yr}`,
+          `- اللغات: ${langLine}`,
+          `- محرك البحث: ${s.fts5_enabled ? 'SQLite FTS5 + IDF/Synonyms' : 'Pure SQL/IDF + Synonyms (non-FTS5)'}`,
+          `- التوزيع حسب التخصص:`,
+          ...(domLines.length ? domLines : ['  (الفهرس فارغ حالياً)']),
+        ].join('\n'),
+      );
+    },
+  );
+
+  server.registerTool(
     'search_references',
     {
       description:
-        'Search Algerian journal articles (ASJP) by keywords in the title, authors, keywords or abstract. ' +
-        'Supports filtering by academic domain (e.g. economics, law, cs_tech, humanities or Arabic/French names), journal_id, language (ar/fr/en), and year range.',
+        'Search Algerian journal articles (ASJP) by keywords in title, authors, keywords, or abstract. ' +
+        'Automatically removes Arabic/French/English stop words, expands academic synonyms (e.g. التكوين ↔ التدريب), ranks by IDF & concept coverage, ' +
+        'broadens across domains when domain results are scarce, and can fall back to live ASJP search on 0 local hits.',
       inputSchema: z.object({
-        query: z.string().min(2).describe('Search words, e.g. "التسويق الإلكتروني" or "marketing digital"'),
+        query: z.string().min(2).describe('Search words, e.g. "التكوين في المؤسسات الاقتصادية" or "marketing digital"'),
         domain: z.string().optional().describe('Academic domain slug or name, e.g. "economics", "law", "cs_tech", "humanities", "حقوق", "اقتصاد", "إعلام آلي"'),
         journal_id: z.number().int().optional().describe('Filter to a specific ASJP journal id'),
         lang: z.enum(['ar', 'fr', 'en']).optional().describe('Article language filter: ar, fr, or en'),
         year_from: z.number().int().optional().describe('Earliest publication year'),
         year_to: z.number().int().optional().describe('Latest publication year'),
         limit: z.number().int().min(1).max(20).optional().describe('Number of results (default 8)'),
+        live_fallback: z.boolean().optional().describe('Query live ASJP catalog if local index returns 0 hits (default: true)'),
       }),
     },
-    async ({ query, domain, journal_id, lang, year_from, year_to, limit }) => {
-      if (stats(db).articles === 0) return text('The index is empty. Run `pnpm crawl --domain starter` first.', true);
-      const rows = search(db, {
-        query,
-        domain,
-        journalId: journal_id,
-        lang,
-        yearFrom: year_from,
-        yearTo: year_to,
-        limit: limit ?? 8,
-      });
-      if (!rows.length) {
-        return text(`No articles found for "${query}". Try broader keywords, remove the domain/language filter, or try the Arabic/French equivalent.`);
+    async ({ query, domain, journal_id, lang, year_from, year_to, limit, live_fallback }) => {
+      const maxResults = limit ?? 8;
+      let rows = stats(db).articles > 0
+        ? search(db, { query, domain, journalId: journal_id, lang, yearFrom: year_from, yearTo: year_to, limit: maxResults })
+        : [];
+
+      // Auto-broaden across domains if a domain filter returned fewer than 3 matches
+      let broadened = [];
+      if (domain && rows.length < 3 && !journal_id) {
+        const allDomainRows = search(db, { query, lang, yearFrom: year_from, yearTo: year_to, limit: maxResults });
+        const seen = new Set(rows.map((r) => r.id));
+        broadened = allDomainRows.filter((r) => !seen.has(r.id)).slice(0, Math.max(3, maxResults - rows.length));
       }
-      return text(`${rows.length} result(s) for "${query}":\n\n${rows.map((r) => renderResult(r)).join('\n\n')}`);
+
+      if (rows.length || broadened.length) {
+        const sections = [];
+        if (rows.length) {
+          sections.push(`${rows.length} result(s) for "${query}":\n\n${rows.map((r) => renderResult(r)).join('\n\n')}`);
+        }
+        if (broadened.length) {
+          sections.push(
+            `نتائج إضافية من تخصصات أو مجلات متعددة التخصصات (${broadened.length}):\n\n${broadened.map((r) => renderResult(r)).join('\n\n')}`,
+          );
+        }
+        return text(sections.join('\n\n---\n\n'));
+      }
+
+      // Live ASJP fallback when local index has 0 hits
+      if (live_fallback !== false) {
+        try {
+          const liveRows = await liveSearchAndCache(db, query, { limit: maxResults, client });
+          if (liveRows.length) {
+            return text(
+              `${liveRows.length} result(s) fetched live from ASJP for "${query}" (تم جلبها مباشرة من موقع ASJP وحفظها في الفهرس):\n\n` +
+                liveRows.map((r) => renderResult(r)).join('\n\n'),
+            );
+          }
+        } catch {
+          // Offline or live ASJP unreachable: return clear not-found guidance
+        }
+      }
+
+      return text(`No articles found for "${query}". Try other or fewer keywords, or the Arabic/French equivalent.`);
     },
   );
 
@@ -138,7 +195,7 @@ export function createMcpServer(db, { client } = {}) {
     'prepare_research_plan',
     {
       description:
-        'Gather real ASJP references across the concepts of a research title, fetch abstracts for top candidates, analyze coverage gaps, ' +
+        'Gather real ASJP references across the concepts of a research title, fetch abstracts for top candidates, analyze coverage gaps (with optional live ASJP fallback), ' +
         'and return a grounded evidence pack with the appropriate Algerian university outline template (binary for Law/Economics/Humanities, scientific/IMRAD for CS/Tech).',
       inputSchema: z.object({
         title: z.string().min(4).describe('Proposed research or thesis title (Arabic, French, or English)'),
@@ -147,11 +204,10 @@ export function createMcpServer(db, { client } = {}) {
         lang: z.enum(['ar', 'fr', 'en']).optional().describe('Preferred reference language filter'),
         year_from: z.number().int().optional().describe('Earliest reference year'),
         year_to: z.number().int().optional().describe('Latest reference year'),
-        fetch_abstracts: z.boolean().optional().describe('Fetch missing abstracts from ASJP for top results (default: true)'),
+        fetch_abstracts: z.boolean().optional().describe('Fetch missing abstracts and run live fallback for missing axes (default: true)'),
       }),
     },
     async ({ title, domain, level, lang, year_from, year_to, fetch_abstracts }) => {
-      if (stats(db).articles === 0) return text('The index is empty. Run `pnpm crawl --domain starter` first.', true);
       const pack = await prepareResearchPlan(db, {
         title,
         domain,
