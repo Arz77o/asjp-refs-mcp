@@ -126,6 +126,26 @@ test('search: Arabic variants, French accents, year/domain/lang/journal filters,
   assert.equal(listJournals(db, { domain: 'humanities' }).length, 1);
 });
 
+test('search fallback works identically when SQLite has no FTS5 module', () => {
+  const db = openDb(':memory:', { fts5: false });
+  const specs = [
+    ['journal-fr.html', 960, 'health_bio'],
+    ['journal-ar.html', 867, 'humanities'],
+  ];
+  for (const [f, id, domain] of specs) {
+    const { journal, articles } = parseJournalPage(fx(f), id);
+    inTransaction(db, () => {
+      upsertJournal(db, { ...journal, domain });
+      articles.forEach((a) => upsertArticle(db, a));
+    });
+  }
+  assert.equal(search(db, { query: 'الاعلام الذكاء الاصطناعي' })[0].id, 300001);
+  assert.equal(search(db, { query: 'تزييف' })[0].id, 300002);
+  assert.equal(search(db, { query: 'amelioration cerisier', lang: 'fr' })[0].id, 299679);
+  assert.equal(search(db, { query: 'الاعلام', domain: 'economics' }).length, 0);
+  assert.ok(search(db, { query: 'cerisier bibliometrie' }).length >= 1); // OR fallback
+});
+
 test('upsert keeps abstract when a later listing crawl has none', () => {
   const db = seeded();
   const row = getArticle(db, 299679);

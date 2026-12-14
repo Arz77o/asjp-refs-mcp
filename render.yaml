@@ -12,7 +12,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: NODE_VERSION
-        value: 22.14.0
+        value: 22.18.0
       - key: HOST
         value: 0.0.0.0
       - key: ASJP_RATE_LIMIT
