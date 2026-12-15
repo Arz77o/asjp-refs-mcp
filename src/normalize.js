@@ -88,7 +88,7 @@ for (const rawGroup of RAW_SYNONYM_GROUPS) {
  * - removes stop words (falling back to all tokens if everything was a stop word)
  * - expands each token with its academic synonyms (primary token first)
  */
-export function queryGroups(input = '') {
+export function queryGroups(input = '', { expandSynonyms = true, stripStopWords = true } = {}) {
   const all = searchText(input)
     .split(' ')
     .filter(Boolean)
@@ -96,12 +96,12 @@ export function queryGroups(input = '') {
     .filter((t) => t.length >= 2);
   if (!all.length) return [];
 
-  const meaningful = all.filter((t) => !SEARCH_STOP_WORDS.has(t));
+  const meaningful = stripStopWords ? all.filter((t) => !SEARCH_STOP_WORDS.has(t)) : all;
   const selected = meaningful.length ? meaningful : all;
   const unique = [...new Set(selected)];
 
   return unique.map((primary) => {
-    const syns = SYNONYM_MAP.get(primary);
+    const syns = expandSynonyms ? SYNONYM_MAP.get(primary) : null;
     const terms = syns ? [primary, ...[...syns].filter((s) => s !== primary)] : [primary];
     return { primary, terms };
   });

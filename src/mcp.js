@@ -21,7 +21,7 @@ export function createMcpServer(db, { client } = {}) {
         'Searches a local/hosted index of Algerian academic articles from ASJP (asjp.cerist.dz), mostly Arabic, French and English. ' +
         'Use it to find REAL references for student theses (مذكرات), prepare grounded research plans (خطط بحث), and compare prior studies (الدراسات السابقة). ' +
         'STRICT RULES: Only cite articles returned by these tools, always give the article URL, never invent or complete missing reference details or methodologies, ' +
-        'declare gaps honestly when ASJP lacks references for a sub-topic, and tell the student to open the original article page to verify before citing.',
+        'declare gaps honestly when the current index lacks references for a sub-topic (suggesting the student also search asjp.cerist.dz directly), and tell the student to open the original article page to verify before citing.',
     },
   );
 
@@ -72,7 +72,9 @@ export function createMcpServer(db, { client } = {}) {
     },
     async ({ query, domain, journal_id, lang, year_from, year_to, limit, live_fallback }) => {
       const maxResults = limit ?? 8;
-      let rows = stats(db).articles > 0
+      const idxStats = stats(db);
+      const coverageLine = `الفهرس الحالي: ${idxStats.articles} مقال من ${idxStats.journals} مجلة (جزء صغير من ASJP) — يُنصح أيضاً بالبحث مباشرةً في https://asjp.cerist.dz`;
+      let rows = idxStats.articles > 0
         ? search(db, { query, domain, journalId: journal_id, lang, yearFrom: year_from, yearTo: year_to, limit: maxResults })
         : [];
 
@@ -91,10 +93,10 @@ export function createMcpServer(db, { client } = {}) {
         }
         if (broadened.length) {
           sections.push(
-            `نتائج إضافية من تخصصات أو مجلات متعددة التخصصات (${broadened.length}):\n\n${broadened.map((r) => renderResult(r)).join('\n\n')}`,
+            `نتائج إضافية من تخصصات أخرى في الفهرس الحالي (${broadened.length}):\n\n${broadened.map((r) => renderResult(r)).join('\n\n')}`,
           );
         }
-        return text(sections.join('\n\n---\n\n'));
+        return text(`${coverageLine}\n\n${sections.join('\n\n---\n\n')}`);
       }
 
       // Live ASJP fallback when local index has 0 hits
@@ -103,7 +105,7 @@ export function createMcpServer(db, { client } = {}) {
           const liveRows = await liveSearchAndCache(db, query, { limit: maxResults, client });
           if (liveRows.length) {
             return text(
-              `${liveRows.length} result(s) fetched live from ASJP for "${query}" (تم جلبها مباشرة من موقع ASJP وحفظها في الفهرس):\n\n` +
+              `${coverageLine}\n\n${liveRows.length} result(s) fetched live from ASJP for "${query}" (تم جلبها مباشرة من موقع ASJP وحفظها في الفهرس):\n\n` +
                 liveRows.map((r) => renderResult(r)).join('\n\n'),
             );
           }
@@ -112,7 +114,9 @@ export function createMcpServer(db, { client } = {}) {
         }
       }
 
-      return text(`No articles found for "${query}". Try other or fewer keywords, or the Arabic/French equivalent.`);
+      return text(
+        `${coverageLine}\n\nNo articles found for "${query}" in the current index (في الفهرس الحالي). Try other or fewer keywords, the Arabic/French equivalent, or search directly on https://asjp.cerist.dz.`,
+      );
     },
   );
 
@@ -272,7 +276,7 @@ export function createMcpServer(db, { client } = {}) {
               `1. صُغ إشكالية رئيسية وأسئلة فرعية وفرضيات (أو أهداف بحثية حسب التخصص).\n` +
               `2. اقترح خطة بحث متوازنة تناسب التخصص والمستوى (خطة ثنائية للحقوق والاقتصاد والعلوم الإنسانية، أو علمية IMRAD/تطبيقية للإعلام الآلي والتكنولوجيا).\n` +
               `3. اربط كل مبحث/محور بالمراجع الحقيقية الموجودة فعلياً في نتائج الأداة مع ذكر معرفها ورابطها الأصلي.\n` +
-              `4. لأي محور لا تتوفر له مراجع كافية في ASJP، صرّح بذلك بوضوح واقترح كلمات بحث بديلة أو تعديل العنوان — ولا تخترع أي مرجع أبداً.\n` +
+              `4. لأي محور لا تتوفر له مراجع كافية في الفهرس الحالي، صرّح بذلك بوضوح واقترح على الطالب البحث مباشرةً في asjp.cerist.dz أو تجربة كلمات بحث بديلة أو تعديل العنوان — ولا تخترع أي مرجع أبداً.\n` +
               `5. اعرض في النهاية قائمة المراجع المقترحة موثّقة باستخدام أداة \`get_citation\`.`,
           },
         },

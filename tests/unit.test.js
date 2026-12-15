@@ -292,19 +292,26 @@ test('IDF ranking, stop-word removal, academic synonyms, and article-level domai
       });
     });
 
-    // Article 256427 should be classified as economics despite being in cs_tech journal
-    assert.equal(getArticle(db, 256427).domain, 'economics');
+    // Journal 982 (المجلة الجزائرية للعلوم) is classified as multidisciplinary,
+    // and economics domain filters include both economics and multidisciplinary journals!
+    assert.equal(getArticle(db, 256427).domain, 'multidisciplinary');
 
     // Searching "التكوين في المؤسسات الاقتصادية" must rank article 500 (تدريب + المؤسسات الاقتصادية) #1!
     const res = search(db, { query: 'التكوين في المؤسسات الاقتصادية', domain: 'economics', limit: 3 });
     assert.equal(res[0].id, 500);
+    assert.ok(
+      search(db, { query: 'التكوين', domain: 'economics', limit: 5 }).some((r) => r.id === 256427),
+      'multidisciplinary journal articles must be included under domain=economics',
+    );
 
-    // detailedStats returns complete breakdown
+    // detailedStats returns complete breakdown (7 economics + 1 multidisciplinary)
     const ds = detailedStats(db);
     assert.equal(ds.articles, 8);
-    assert.equal(ds.by_domain.find((d) => d.slug === 'economics').articles, 8);
+    assert.equal(ds.by_domain.find((d) => d.slug === 'economics').articles, 7);
+    assert.equal(ds.by_domain.find((d) => d.slug === 'multidisciplinary').articles, 1);
 
-    // cleanAndClassifyExisting cleans cleanly
+    // cleanAndClassifyExisting cleans cleanly and is idempotent
     assert.equal(typeof cleanAndClassifyExisting(db), 'number');
+    assert.equal(cleanAndClassifyExisting(db), 0);
   }
 });

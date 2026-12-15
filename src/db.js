@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { getDomainInfo, inferArticleDomain, resolveDomain } from './domains.js';
+import { classifyJournalDomain, getDomainInfo, inferArticleDomain, loadJournalDomainOverrides, resolveDomain } from './domains.js';
 import { queryGroups, searchText } from './normalize.js';
-import { cleanAuthors, cleanKeywords } from './parse.js';
+import { cleanAuthorsDetailed, cleanKeywords, cleanText, cleanVolIssue } from './parse.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS journals (
@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS articles (
   domain TEXT,
   title TEXT NOT NULL,
   authors TEXT,
+  authors_raw TEXT,
+  authors_alt TEXT,
   volume TEXT,
   issue TEXT,
   year INTEGER,
@@ -64,6 +66,8 @@ function migrateSchema(db) {
 
   const aCols = db.prepare('PRAGMA table_info(articles)').all().map((c) => c.name);
   if (!aCols.includes('domain')) db.exec('ALTER TABLE articles ADD COLUMN domain TEXT;');
+  if (!aCols.includes('authors_raw')) db.exec('ALTER TABLE articles ADD COLUMN authors_raw TEXT;');
+  if (!aCols.includes('authors_alt')) db.exec('ALTER TABLE articles ADD COLUMN authors_alt TEXT;');
   db.exec('CREATE INDEX IF NOT EXISTS idx_articles_domain ON articles(domain);');
 }
 
@@ -91,46 +95,67 @@ export function openDb(path = process.env.ASJP_DB || 'data/asjp.db', { fts5 = tr
 
 const n = (v) => (v === undefined || v === '' ? null : v);
 
-export function upsertJournal(db, { id, name, domain }) {
-  const resolved = domain ? resolveDomain(domain) : null;
+export function upsertJournal(db, { id, name, domain, overrides } = {}) {
+  const cleanedName = name ? cleanText(name) : null;
+  const resolved = classifyJournalDomain({
+    id,
+    name: cleanedName ?? '',
+    fallbackDomain: domain,
+    overrides,
+  });
   db.prepare(
     `INSERT INTO journals (id, name, domain, crawled_at) VALUES (?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = COALESCE(excluded.name, name),
        domain = COALESCE(excluded.domain, domain),
        crawled_at = excluded.crawled_at`,
-  ).run(id, n(name), n(resolved), new Date().toISOString());
+  ).run(id, n(cleanedName), n(resolved), new Date().toISOString());
 }
 
 export function upsertArticle(db, a) {
-  const authors = a.authors ? cleanAuthors(a.authors) : null;
+  const cleanedTitle = cleanText(a.title);
+  const rawAuthorSource = a.authors_raw ?? a.authors;
+  const cleanedAuthors = rawAuthorSource ? cleanAuthorsDetailed(rawAuthorSource) : { authors: null, authorsAlt: null, authorsRaw: null };
+  const authors = cleanedAuthors.authors;
+  const authorsRaw = a.authors_raw ?? cleanedAuthors.authorsRaw;
+  const authorsAlt = a.authors_alt ?? cleanedAuthors.authorsAlt;
   const keywords = a.keywords ? cleanKeywords(a.keywords) : null;
-  let journalDomain = null;
+  const volume = cleanVolIssue(a.volume);
+  const issue = cleanVolIssue(a.issue);
+
+  let journalRow = null;
   if (a.journal_id) {
-    journalDomain = db.prepare('SELECT domain FROM journals WHERE id = ?').get(a.journal_id)?.domain ?? null;
+    journalRow = db.prepare('SELECT name, domain FROM journals WHERE id = ?').get(a.journal_id) ?? null;
   }
-  const articleDomain = a.domain
-    ? resolveDomain(a.domain)
-    : inferArticleDomain({
-        title: a.title,
-        keywords: keywords ?? '',
-        abstract: a.abstract ?? '',
-        journalName: a.journal_name ?? '',
-        journalDomain,
-      });
+  const journalName = journalRow?.name ?? (a.journal_name ? cleanText(a.journal_name) : null);
+  const journalDomain = journalRow?.domain ?? null;
+
+  const articleDomain = journalDomain
+    ? resolveDomain(journalDomain)
+    : a.domain
+      ? resolveDomain(a.domain)
+      : inferArticleDomain({
+          title: cleanedTitle,
+          keywords: keywords ?? '',
+          abstract: a.abstract ?? '',
+          journalName: journalName ?? '',
+          journalDomain: null,
+        });
 
   db.prepare(
-    `INSERT INTO articles (id, journal_id, journal_name, domain, title, authors, volume, issue, year,
+    `INSERT INTO articles (id, journal_id, journal_name, domain, title, authors, authors_raw, authors_alt, volume, issue, year,
                            pub_date, pages, lang, keywords, abstract, issn, url, pdf_url, detail_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        journal_id = COALESCE(excluded.journal_id, journal_id),
        journal_name = COALESCE(excluded.journal_name, journal_name),
        domain = COALESCE(excluded.domain, domain),
        title = excluded.title,
        authors = COALESCE(excluded.authors, authors),
-       volume = COALESCE(excluded.volume, volume),
-       issue = COALESCE(excluded.issue, issue),
+       authors_raw = COALESCE(authors_raw, excluded.authors_raw),
+       authors_alt = CASE WHEN excluded.authors IS NOT NULL THEN excluded.authors_alt ELSE authors_alt END,
+       volume = COALESCE(excluded.volume, NULLIF(NULLIF(volume, ''), '0')),
+       issue = COALESCE(excluded.issue, NULLIF(NULLIF(issue, ''), '0')),
        year = COALESCE(excluded.year, year),
        pub_date = COALESCE(excluded.pub_date, pub_date),
        pages = COALESCE(excluded.pages, pages),
@@ -142,36 +167,102 @@ export function upsertArticle(db, a) {
        pdf_url = COALESCE(excluded.pdf_url, pdf_url),
        detail_at = COALESCE(excluded.detail_at, detail_at)`,
   ).run(
-    a.id, n(a.journal_id), n(a.journal_name), n(articleDomain), a.title, n(authors), n(a.volume), n(a.issue),
-    n(a.year), n(a.pub_date), n(a.pages), n(a.lang), n(keywords), n(a.abstract), n(a.issn),
+    a.id, n(a.journal_id), n(journalName), n(articleDomain), cleanedTitle, n(authors), n(authorsRaw), n(authorsAlt),
+    n(volume), n(issue), n(a.year), n(a.pub_date), n(a.pages), n(a.lang), n(keywords), n(a.abstract), n(a.issn),
     n(a.url), n(a.pdf_url), n(a.detail_at),
   );
   refreshFts(db, a.id);
 }
 
-/** Clean existing rows in-place (dedupe authors, repair keywords, infer article-level domains). */
-export function cleanAndClassifyExisting(db) {
-  const rows = db
-    .prepare(
-      `SELECT a.id, a.title, a.authors, a.keywords, a.abstract, a.journal_name, a.domain, j.domain AS journal_domain
-       FROM articles a LEFT JOIN journals j ON j.id = a.journal_id`,
-    )
-    .all();
-  const upd = db.prepare('UPDATE articles SET authors = ?, keywords = ?, domain = ? WHERE id = ?');
+/**
+ * Idempotent migration for existing DB rows:
+ * - Cleans journal names (removes tatweel, collapses whitespace) and classifies journal domains
+ *   using normalized name matching + data/journal_domains.json overrides.
+ * - Preserves original authors in authors_raw, cleans titles/bilingual duplicates into authors + authors_alt.
+ * - Cleans tatweel/whitespace in titles and journal_name, repairs keywords, converts "0"/"" volume/issue to NULL.
+ * - Syncs article domains to their journal's domain and refreshes FTS5 rows.
+ */
+export function cleanAndClassifyExisting(db, { overrides } = {}) {
+  const overrideMap = overrides ?? loadJournalDomainOverrides();
+  const journalRows = db.prepare('SELECT id, name, domain FROM journals').all();
+  const updJournal = db.prepare('UPDATE journals SET name = ?, domain = ? WHERE id = ?');
+  const journalInfoById = new Map();
   let updated = 0;
+
   inTransaction(db, () => {
-    for (const r of rows) {
-      const nextAuthors = r.authors ? cleanAuthors(r.authors) : null;
-      const nextKeywords = r.keywords ? cleanKeywords(r.keywords) : null;
-      const nextDomain = inferArticleDomain({
-        title: r.title,
-        keywords: nextKeywords ?? '',
-        abstract: r.abstract ?? '',
-        journalName: r.journal_name ?? '',
-        journalDomain: r.journal_domain,
+    for (const j of journalRows) {
+      const nextName = j.name ? cleanText(j.name) : null;
+      const nextDomain = classifyJournalDomain({
+        id: j.id,
+        name: nextName ?? '',
+        fallbackDomain: j.domain,
+        overrides: overrideMap,
       });
-      if (nextAuthors !== r.authors || nextKeywords !== r.keywords || nextDomain !== r.domain) {
-        upd.run(n(nextAuthors), n(nextKeywords), n(nextDomain), r.id);
+      journalInfoById.set(j.id, { name: nextName, domain: nextDomain });
+      if (nextName !== j.name || nextDomain !== j.domain) {
+        updJournal.run(n(nextName), n(nextDomain), j.id);
+        updated++;
+      }
+    }
+
+    const articleRows = db
+      .prepare(
+        `SELECT id, journal_id, journal_name, domain, title, authors, authors_raw, authors_alt,
+                volume, issue, keywords, abstract
+         FROM articles`,
+      )
+      .all();
+    const updArticle = db.prepare(
+      `UPDATE articles
+       SET journal_name = ?, domain = ?, title = ?, authors = ?, authors_raw = ?, authors_alt = ?,
+           volume = ?, issue = ?, keywords = ?
+       WHERE id = ?`,
+    );
+
+    for (const r of articleRows) {
+      const jInfo = r.journal_id ? journalInfoById.get(r.journal_id) : null;
+      const nextTitle = cleanText(r.title);
+      const nextJournalName = jInfo?.name ?? (r.journal_name ? cleanText(r.journal_name) : null);
+      const rawSource = r.authors_raw ?? r.authors;
+      const cleanedA = rawSource ? cleanAuthorsDetailed(rawSource) : { authors: null, authorsAlt: null, authorsRaw: null };
+      const nextAuthors = cleanedA.authors;
+      const nextAuthorsRaw = r.authors_raw ?? cleanedA.authorsRaw;
+      const nextAuthorsAlt = cleanedA.authorsAlt;
+      const nextVolume = cleanVolIssue(r.volume);
+      const nextIssue = cleanVolIssue(r.issue);
+      const nextKeywords = r.keywords ? cleanKeywords(r.keywords) : null;
+      const nextDomain = jInfo?.domain
+        ?? inferArticleDomain({
+          title: nextTitle,
+          keywords: nextKeywords ?? '',
+          abstract: r.abstract ?? '',
+          journalName: nextJournalName ?? '',
+          journalDomain: null,
+        });
+
+      if (
+        nextJournalName !== r.journal_name ||
+        nextDomain !== r.domain ||
+        nextTitle !== r.title ||
+        nextAuthors !== r.authors ||
+        nextAuthorsRaw !== r.authors_raw ||
+        nextAuthorsAlt !== r.authors_alt ||
+        nextVolume !== r.volume ||
+        nextIssue !== r.issue ||
+        nextKeywords !== r.keywords
+      ) {
+        updArticle.run(
+          n(nextJournalName),
+          n(nextDomain),
+          nextTitle,
+          n(nextAuthors),
+          n(nextAuthorsRaw),
+          n(nextAuthorsAlt),
+          n(nextVolume),
+          n(nextIssue),
+          n(nextKeywords),
+          r.id,
+        );
         refreshFts(db, r.id);
         updated++;
       }
@@ -205,7 +296,7 @@ export function getArticle(db, id) {
   return (
     db
       .prepare(
-        `SELECT a.*, COALESCE(a.domain, j.domain) AS domain
+        `SELECT a.*, COALESCE(j.domain, a.domain) AS domain, COALESCE(j.name, a.journal_name) AS journal_name
          FROM articles a LEFT JOIN journals j ON j.id = a.journal_id
          WHERE a.id = ?`,
       )
@@ -219,7 +310,7 @@ export function getArticlesByIds(db, ids) {
   const placeholders = unique.map(() => '?').join(',');
   const rows = db
     .prepare(
-      `SELECT a.*, COALESCE(a.domain, j.domain) AS domain
+      `SELECT a.*, COALESCE(j.domain, a.domain) AS domain, COALESCE(j.name, a.journal_name) AS journal_name
        FROM articles a LEFT JOIN journals j ON j.id = a.journal_id
        WHERE a.id IN (${placeholders})`,
     )
@@ -232,7 +323,7 @@ export function stats(db) {
   return {
     articles: db.prepare('SELECT COUNT(*) c FROM articles').get().c,
     journals: db.prepare('SELECT COUNT(*) c FROM journals').get().c,
-    domains: db.prepare('SELECT COUNT(DISTINCT COALESCE(a.domain, j.domain)) c FROM articles a LEFT JOIN journals j ON j.id = a.journal_id WHERE COALESCE(a.domain, j.domain) IS NOT NULL').get().c,
+    domains: db.prepare('SELECT COUNT(DISTINCT COALESCE(j.domain, a.domain)) c FROM articles a LEFT JOIN journals j ON j.id = a.journal_id WHERE COALESCE(j.domain, a.domain) IS NOT NULL').get().c,
   };
 }
 
@@ -262,12 +353,12 @@ export function detailedStats(db) {
 export function listDomains(db) {
   const rows = db
     .prepare(
-      `SELECT COALESCE(a.domain, j.domain, 'unclassified') AS slug,
+      `SELECT COALESCE(j.domain, a.domain, 'unclassified') AS slug,
               COUNT(DISTINCT a.journal_id) AS journals,
               COUNT(a.id) AS articles
        FROM articles a
        LEFT JOIN journals j ON j.id = a.journal_id
-       GROUP BY COALESCE(a.domain, j.domain, 'unclassified')
+       GROUP BY COALESCE(j.domain, a.domain, 'unclassified')
        ORDER BY articles DESC`,
     )
     .all();
@@ -291,12 +382,12 @@ export function listJournals(db, { domain, limit = 50 } = {}) {
       `SELECT j.id, j.name, j.domain, j.crawled_at, COUNT(a.id) AS articles
        FROM journals j
        LEFT JOIN articles a ON a.journal_id = j.id
-       WHERE (? IS NULL OR j.domain = ? OR EXISTS (SELECT 1 FROM articles ax WHERE ax.journal_id = j.id AND ax.domain = ?))
+       WHERE (? IS NULL OR j.domain = ? OR j.domain = 'multidisciplinary')
        GROUP BY j.id
-       ORDER BY articles DESC, j.id ASC
+       ORDER BY CASE WHEN ? IS NOT NULL AND j.domain = ? THEN 0 ELSE 1 END, articles DESC, j.id ASC
        LIMIT ?`,
     )
-    .all(resolved, resolved, resolved, limit);
+    .all(resolved, resolved, resolved, resolved, limit);
 }
 
 /** Score and rank candidate rows using exact IDF + distinct concept coverage + field weights. */
@@ -356,7 +447,7 @@ function rankCandidates(rows, groups, { limit, requireAll }) {
       scored.push({ ...p.row, score: -total, matched_groups: matchedGroups });
     }
   }
-  scored.sort((a, b) => a.score - b.score || (b.year ?? 0) - (a.year ?? 0));
+  scored.sort((a, b) => a.score - b.score || (b.year ?? 0) - (a.year ?? 0) || a.id - b.id);
   return scored.slice(0, limit);
 }
 
@@ -365,14 +456,15 @@ function runSearchFts(db, ftsQuery, { yearFrom, yearTo, domain, journalId, lang,
   const normalizedLang = lang ? String(lang).trim().toLowerCase().slice(0, 2) : null;
   return db
     .prepare(
-      `SELECT a.*, COALESCE(a.domain, j.domain) AS domain, bm25(articles_fts, 10.0, 3.0, 5.0, 1.0) AS score
+      `SELECT a.*, COALESCE(j.domain, a.domain) AS domain, COALESCE(j.name, a.journal_name) AS journal_name,
+              bm25(articles_fts, 10.0, 3.0, 5.0, 1.0) AS score
        FROM articles_fts
        JOIN articles a ON a.id = articles_fts.rowid
        LEFT JOIN journals j ON j.id = a.journal_id
        WHERE articles_fts MATCH ?
          AND (? IS NULL OR a.year >= ?)
          AND (? IS NULL OR a.year <= ?)
-         AND (? IS NULL OR COALESCE(a.domain, j.domain) = ?)
+         AND (? IS NULL OR COALESCE(j.domain, a.domain) = ? OR COALESCE(j.domain, a.domain) = 'multidisciplinary')
          AND (? IS NULL OR a.journal_id = ?)
          AND (? IS NULL OR LOWER(a.lang) = ?)
        ORDER BY score
@@ -389,17 +481,17 @@ function runSearchFts(db, ftsQuery, { yearFrom, yearTo, domain, journalId, lang,
     );
 }
 
-function runSearchFallback(db, groups, { yearFrom, yearTo, domain, journalId, lang, limit }) {
+function runSearchFallback(db, groups, { yearFrom, yearTo, domain, journalId, lang, limit, allowOrFallback = true }) {
   const resolvedDomain = domain ? resolveDomain(domain) : null;
   const normalizedLang = lang ? String(lang).trim().toLowerCase().slice(0, 2) : null;
   const rows = db
     .prepare(
-      `SELECT a.*, COALESCE(a.domain, j.domain) AS domain
+      `SELECT a.*, COALESCE(j.domain, a.domain) AS domain, COALESCE(j.name, a.journal_name) AS journal_name
        FROM articles a
        LEFT JOIN journals j ON j.id = a.journal_id
        WHERE (? IS NULL OR a.year >= ?)
          AND (? IS NULL OR a.year <= ?)
-         AND (? IS NULL OR COALESCE(a.domain, j.domain) = ?)
+         AND (? IS NULL OR COALESCE(j.domain, a.domain) = ? OR COALESCE(j.domain, a.domain) = 'multidisciplinary')
          AND (? IS NULL OR a.journal_id = ?)
          AND (? IS NULL OR LOWER(a.lang) = ?)`,
     )
@@ -412,7 +504,7 @@ function runSearchFallback(db, groups, { yearFrom, yearTo, domain, journalId, la
     );
 
   let out = rankCandidates(rows, groups, { limit, requireAll: true });
-  if (!out.length && groups.length > 1) {
+  if (!out.length && allowOrFallback && groups.length > 1) {
     out = rankCandidates(rows, groups, { limit, requireAll: false });
   }
   return out;
@@ -422,10 +514,24 @@ function runSearchFallback(db, groups, { yearFrom, yearTo, domain, journalId, la
  * Search titles/authors/keywords/abstracts with stop-word removal, academic synonyms,
  * IDF + coverage-weighted ranking, and automatic fallback when SQLite lacks FTS5.
  */
-export function search(db, { query, yearFrom, yearTo, domain, journalId, lang, limit = 8 }) {
-  const groups = queryGroups(query);
+export function search(
+  db,
+  {
+    query,
+    yearFrom,
+    yearTo,
+    domain,
+    journalId,
+    lang,
+    limit = 8,
+    allowOrFallback = true,
+    expandSynonyms = true,
+    stripStopWords = true,
+  },
+) {
+  const groups = queryGroups(query, { expandSynonyms, stripStopWords });
   if (!groups.length) return [];
-  const opts = { yearFrom, yearTo, domain, journalId, lang, limit };
+  const opts = { yearFrom, yearTo, domain, journalId, lang, limit, allowOrFallback };
 
   if (db._hasFts5) {
     try {
@@ -435,7 +541,7 @@ export function search(db, { query, yearFrom, yearTo, domain, journalId, lang, l
       if (rows.length) {
         return rankCandidates(rows, groups, { limit, requireAll: true });
       }
-      if (groups.length > 1) {
+      if (allowOrFallback && groups.length > 1) {
         const orExpr = groups.map(groupExpr).join(' OR ');
         rows = runSearchFts(db, orExpr, { ...opts, limit: Math.max(limit * 8, 60) });
         if (rows.length) return rankCandidates(rows, groups, { limit, requireAll: false });

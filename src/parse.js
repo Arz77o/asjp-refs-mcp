@@ -3,7 +3,20 @@ import * as cheerio from 'cheerio';
 import { hasArabic, normalize } from './normalize.js';
 
 const BASE = 'https://asjp.cerist.dz';
-const clean = (s = '') => String(s ?? '').replace(/\s+/g, ' ').trim();
+export const cleanText = (s = '') =>
+  String(s ?? '')
+    .replace(/\u0640+/g, '') // remove Arabic tatweel/kashida
+    .replace(/\s+/g, ' ')
+    .trim();
+const clean = cleanText;
+
+/** Normalize volume/issue strings: treat "", "0", "00" and whitespace as NULL. */
+export function cleanVolIssue(v) {
+  if (v === undefined || v === null) return null;
+  const s = cleanText(v);
+  if (!s || /^0+$/.test(s)) return null;
+  return s;
+}
 
 function toIso(dmy) {
   const m = /(\d{2})-(\d{2})-(\d{4})/.exec(dmy);
@@ -15,19 +28,217 @@ export function guessLang(title) {
   return /\b(le|la|les|des|du|de|et|pour|dans|une|un|sur|au|aux)\b/i.test(title) ? 'fr' : 'en';
 }
 
-/** Deduplicate and normalize author lists (fixes ASJP duplicates like "رقام ليندة; رقام ليندة"). */
-export function cleanAuthors(raw) {
-  if (!raw) return null;
-  const parts = String(raw).split(/[;،,]/).map(clean).filter(Boolean);
+// Strip academic titles as whole words only (never stripping prefixes inside names like "Driss").
+const TITLE_PATTERNS = [
+  // Arabic compound dotted abbreviations: أ.د. / أ.د / أ. د. / ا.د
+  /(?<![\p{L}\p{N}.])[أا]\s*\.\s*د\s*\.(?:\s*)/gu,
+  /(?<![\p{L}\p{N}.])[أا]\s*\.\s*د(?![\p{L}\p{N}])/gu,
+  // Arabic dotted doctor abbreviation: د. (not preceded by a dot, so compound abbreviations like "ط.د." are not half-stripped)
+  /(?<![\p{L}\p{N}.])د\s*\.(?:\s*)/gu,
+  // Arabic full-word academic titles (handles both ة and ه endings)
+  /(?<![\p{L}\p{N}])(?:الدكتور[ةه]?|دكتور[ةه]?|الأستاذ[ةه]?|الاستاذ[ةه]?|أستاذ[ةه]?|استاذ[ةه]?)(?![\p{L}\p{N}])/gu,
+  // Latin dotted abbreviations: Prof. / Pr. / Dr.
+  /(?<![\p{L}\p{N}.])(?:Prof|Pr|Dr)\.(?:\s*)/giu,
+  // Latin whole-word titles: Associate Professor / Assistant Professor / Professor / Prof / Pr / Dr
+  /(?<![\p{L}\p{N}])(?:Associate\s+Professor|Assistant\s+Professor|Professor|Prof|Pr|Dr)(?![\p{L}\p{N}])/giu,
+];
+
+export function stripAuthorTitles(raw = '') {
+  let s = cleanText(raw);
+  if (!s) return '';
+  let prev;
+  do {
+    prev = s;
+    for (const rx of TITLE_PATTERNS) {
+      s = s.replace(rx, ' ');
+    }
+    s = s.replace(/\s+/g, ' ').replace(/^[\s\-–—:/.,]+|[\s\-–—:/,]+$/g, '').trim();
+  } while (s !== prev);
+  return s;
+}
+
+const AR_CONSONANT_MAP = {
+  ب: 'b',
+  ت: 't', ط: 't', ة: 't',
+  ث: 's', س: 's', ص: 's', ش: 's',
+  ج: 'z', ز: 'z', ذ: 'z', ظ: 'z',
+  ح: 'h', خ: 'h', ه: 'h',
+  د: 'd', ض: 'd',
+  ر: 'r',
+  ف: 'f',
+  ق: 'k', ك: 'k', غ: 'k',
+  ل: 'l',
+  م: 'm',
+  ن: 'n',
+};
+
+function arabicConsonants(str) {
   const out = [];
-  const seen = new Set();
-  for (const p of parts) {
-    const key = normalize(p);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(p);
+  for (const ch of normalize(str)) {
+    const mapped = AR_CONSONANT_MAP[ch];
+    if (mapped) out.push(mapped);
   }
-  return out.length ? out.join('; ') : null;
+  return out;
+}
+
+function latinConsonants(str) {
+  const s = normalize(str)
+    .replace(/dj/g, 'z')
+    .replace(/ch|sh/g, 's')
+    .replace(/kh|gh/g, 'h')
+    .replace(/ph/g, 'f')
+    .replace(/th/g, 't')
+    .replace(/([a-z])\1+/g, '$1');
+  const map = {
+    b: 'b', p: 'b',
+    t: 't',
+    s: 's', c: 'k',
+    z: 'z', j: 'z', g: 'k',
+    h: 'h',
+    d: 'd',
+    r: 'r',
+    f: 'f', v: 'f',
+    k: 'k', q: 'k',
+    l: 'l',
+    m: 'm',
+    n: 'n',
+  };
+  const out = [];
+  for (const ch of s) {
+    if (map[ch]) out.push(map[ch]);
+  }
+  return out;
+}
+
+function consonantCompat(x, y) {
+  return (
+    x === y ||
+    (x === 'z' && (y === 'k' || y === 's')) ||
+    (x === 's' && (y === 'k' || y === 'z')) ||
+    (x === 'h' && y === 'k') ||
+    (x === 'k' && y === 'h')
+  );
+}
+
+/**
+ * Order-preserving Longest Common Subsequence similarity normalized by the LONGER consonant
+ * sequence (`Math.max`), so a short surname like "العربي" ([l,r,b]) cannot falsely match a
+ * longer unrelated given name like "Abdelkader" ([b,d,l,k,d,r]).
+ */
+function consonantSimilarity(arStr, latStr) {
+  const a = arabicConsonants(arStr);
+  const b = latinConsonants(latStr);
+  if (!a.length || !b.length) return 0;
+
+  const m = a.length;
+  const n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (consonantCompat(a[i - 1], b[j - 1])) {
+        dp[i][j] = dp[i - 1][j - 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i - 1][j], dp[i][j - 1]);
+      }
+    }
+  }
+  return dp[m][n] / Math.max(m, n);
+}
+
+/**
+ * If a single author entry contains both Arabic and Latin forms of the same person
+ * (e.g. "نبو Nebbou Ismail إسماعيل" or "لحول Lahouel"), return the Arabic form as `main`
+ * and the Latin form as `alt`. If unsure (e.g. missing given name in Arabic or different names),
+ * keep the original untouched.
+ */
+export function splitBilingualAuthor(name) {
+  const cleaned = cleanText(name);
+  if (!cleaned) return { main: '', alt: null };
+  const hasAr = /[\u0600-\u06FF]/.test(cleaned);
+  const hasLat = /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(cleaned);
+  if (!hasAr || !hasLat) return { main: cleaned, alt: null };
+
+  // Strip separator punctuation like "/" or parentheses between bilingual forms
+  const tokens = cleaned
+    .replace(/[\/()[\]|]+/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.replace(/^[.\-–—:]+|[.\-–—:]+$/g, ''))
+    .filter(Boolean);
+
+  const arTokens = [];
+  const latTokens = [];
+  for (const t of tokens) {
+    const tAr = /[\u0600-\u06FF]/.test(t);
+    const tLat = /[A-Za-zÀ-ÖØ-öø-ÿ]/.test(t);
+    if (tAr && tLat) return { main: cleaned, alt: null }; // mixed within one token: unsure
+    if (tAr) arTokens.push(t);
+    else if (tLat) latTokens.push(t);
+  }
+
+  if (!arTokens.length || !latTokens.length) return { main: cleaned, alt: null };
+  // Never drop Latin when Arabic only has 1 word while Latin has 2+ words (would lose given/family name)
+  if (arTokens.length === 1 && latTokens.length >= 2) return { main: cleaned, alt: null };
+  if (Math.abs(arTokens.length - latTokens.length) > 2) return { main: cleaned, alt: null };
+
+  const arName = arTokens.join(' ');
+  const latName = latTokens.join(' ');
+  const sim = Math.max(
+    consonantSimilarity(arName, latName),
+    // Also check reversed family/given order when both sides have 2+ tokens
+    arTokens.length >= 2 && latTokens.length >= 2
+      ? consonantSimilarity(arName, [...latTokens].reverse().join(' '))
+      : 0,
+  );
+  if (sim < 0.65) return { main: cleaned, alt: null };
+
+  return { main: arName, alt: latName };
+}
+
+/**
+ * Clean author lists and return structured `{ authors, authorsAlt, authorsRaw }`:
+ * - strips academic titles (whole words only)
+ * - separates Arabic+Latin duplicates of the same person (keeps Arabic in authors, Latin in authorsAlt)
+ * - removes tatweel and collapses whitespace
+ * - deduplicates repeated author entries
+ */
+export function cleanAuthorsDetailed(raw) {
+  const authorsRaw = raw ? String(raw).replace(/\s+/g, ' ').trim() : null;
+  if (!authorsRaw) return { authors: null, authorsAlt: null, authorsRaw: null };
+
+  const parts = authorsRaw.split(/[;،,]/).map((s) => s.trim()).filter(Boolean);
+  const out = [];
+  const alts = [];
+  const seen = new Set();
+  const seenAlt = new Set();
+
+  for (const part of parts) {
+    const noTitle = stripAuthorTitles(part);
+    if (!noTitle) continue;
+    const { main, alt } = splitBilingualAuthor(noTitle);
+    const key = normalize(main);
+    if (!key) continue;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(main);
+    }
+    if (alt) {
+      const altKey = normalize(alt);
+      if (altKey && !seenAlt.has(altKey)) {
+        seenAlt.add(altKey);
+        alts.push(alt);
+      }
+    }
+  }
+  return {
+    authors: out.length ? out.join('; ') : null,
+    authorsAlt: alts.length ? alts.join('; ') : null,
+    authorsRaw,
+  };
+}
+
+/** Deduplicate, strip titles, and normalize author lists. */
+export function cleanAuthors(raw) {
+  return cleanAuthorsDetailed(raw).authors;
 }
 
 /**
@@ -75,12 +286,12 @@ export function parseJournalPage(html, journalId) {
     const tag = el.tagName.toLowerCase();
     const text = clean($(el).text());
     if (tag === 'h2') {
-      volume = /(\d+)/.exec(text)?.[1] ?? null;
+      volume = cleanVolIssue(/(\d+)/.exec(text)?.[1] ?? null);
       volumeYear = /\b(19|20)\d{2}\b/.exec(text)?.[0] ?? null;
       return;
     }
     if (tag === 'h3') {
-      issue = /(\d+)/.exec(text)?.[1] ?? null;
+      issue = cleanVolIssue(/(\d+)/.exec(text)?.[1] ?? null);
       return;
     }
     const link = $(el).find('a[href*="/article/"]').first();
@@ -91,7 +302,7 @@ export function parseJournalPage(html, journalId) {
     const rest = text.replace(title, '').trim();
     const cut = rest.search(LABELS);
     const authorPart = cut === -1 ? rest : rest.slice(0, cut);
-    const authors = cleanAuthors(authorPart);
+    const { authors, authorsAlt, authorsRaw } = cleanAuthorsDetailed(authorPart);
 
     const dates = [...rest.matchAll(/\d{2}-\d{2}-\d{4}/g)].map((m) => m[0]);
     const pubDate = dates.length ? toIso(dates[dates.length - 1]) : null;
@@ -103,6 +314,8 @@ export function parseJournalPage(html, journalId) {
       journal_name: journal.name,
       title,
       authors,
+      authors_raw: authorsRaw,
+      authors_alt: authorsAlt,
       volume,
       issue,
       year: pubDate ? Number(pubDate.slice(0, 4)) : volumeYear ? Number(volumeYear) : null,
@@ -137,7 +350,7 @@ export function parseArticlePage(html) {
     issn: meta($, 'citation_issn') ?? null,
     pdf_url: meta($, 'citation_pdf_url') ?? null,
     lang: meta($, 'citation_language') ?? null,
-    journal_name: meta($, 'citation_journal_title') ?? null,
+    journal_name: clean(meta($, 'citation_journal_title') ?? '') || null,
   };
 }
 
@@ -200,6 +413,8 @@ export function parseLiveSearchPage(html) {
 
     let abstract = null;
     let authors = null;
+    let authors_raw = null;
+    let authors_alt = null;
     let journal_name = null;
     let journal_id = null;
     let year = null;
@@ -214,7 +429,10 @@ export function parseLiveSearchPage(html) {
       if (/^(الملخص|ملخص|abstract|r[ée]sum[ée])/i.test(label) && val) {
         abstract = val.slice(0, 4000);
       } else if (/^(المؤلف|المؤلفون|author|auteur)/i.test(label) && val) {
-        authors = cleanAuthors(val);
+        const cleanedA = cleanAuthorsDetailed(val);
+        authors = cleanedA.authors;
+        authors_raw = cleanedA.authorsRaw;
+        authors_alt = cleanedA.authorsAlt;
       } else if (/^(المجلة|journal|revue)/i.test(label) && val) {
         journal_name = val;
         const jHref = cell.find('a[href*="PresentationRevue/"], a[href*="Articles/"]').attr('href') ?? '';
@@ -245,6 +463,8 @@ export function parseLiveSearchPage(html) {
       journal_name,
       title,
       authors,
+      authors_raw,
+      authors_alt,
       year,
       pub_date,
       lang: guessLang(title),

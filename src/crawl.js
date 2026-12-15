@@ -95,7 +95,7 @@ async function crawlDomain(slug, { perDomain, minArticles, startPage, maxPages }
 
 if (flag('clean')) {
   const n = cleanAndClassifyExisting(db);
-  console.log(`cleaned/reclassified ${n} article(s)`);
+  console.log(`cleaned/reclassified ${n} row(s)`);
 } else if (flag('domains-list')) {
   console.log('Canonical domains:');
   for (const d of DOMAINS) {

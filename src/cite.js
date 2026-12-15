@@ -1,4 +1,5 @@
 import { hasArabic } from './normalize.js';
+import { cleanVolIssue } from './parse.js';
 
 // ASJP lists names as "Family Given" (e.g. "Bedboudi Sihem"). That is a heuristic, so every
 // citation carries a note asking the student to verify against the source page.
@@ -19,11 +20,21 @@ function apaAuthors(list) {
 
 const authorList = (a) => (a.authors ? a.authors.split(';').map((s) => s.trim()).filter(Boolean) : []);
 
+function cleanPages(p) {
+  if (p === undefined || p === null) return null;
+  const s = String(p).trim();
+  if (!s || /^0+(?:\s*[-–]\s*0+)?$/.test(s)) return null;
+  return s;
+}
+
 export function formatApa(a) {
   const authors = apaAuthors(authorList(a).map(apaName));
   const year = a.year ?? 'n.d.';
-  const vol = a.volume ? `, ${a.volume}${a.issue ? `(${a.issue})` : ''}` : '';
-  const pages = a.pages ? `, ${a.pages}` : '';
+  const volume = cleanVolIssue(a.volume);
+  const issue = cleanVolIssue(a.issue);
+  const vol = volume ? `, ${volume}${issue ? `(${issue})` : ''}` : issue ? `, (${issue})` : '';
+  const pagesVal = cleanPages(a.pages);
+  const pages = pagesVal ? `, ${pagesVal}` : '';
   const head = authors ? `${authors} (${year}).` : `(${year}).`;
   return `${head} ${a.title}. ${a.journal_name ?? ''}${vol}${pages}. ${a.url ?? ''}`.replace(/\s+/g, ' ').trim();
 }
@@ -31,16 +42,19 @@ export function formatApa(a) {
 export function formatBibtex(a) {
   const authors = authorList(a);
   const family = (authors[0] ?? 'anon').split(/\s+/)[0].replace(/[^\p{L}\p{N}]/gu, '');
-  const key = `${family}${a.year ?? ''}_${a.id}`;
+  const key = `${family || 'anon'}${a.year ?? ''}_${a.id}`;
   const esc = (s) => String(s).replace(/[{}]/g, '');
+  const volume = cleanVolIssue(a.volume);
+  const issue = cleanVolIssue(a.issue);
+  const pagesVal = cleanPages(a.pages);
   const fields = [
     ['author', authors.map(esc).join(' and ')],
     ['title', `{${esc(a.title)}}`],
     ['journal', a.journal_name && esc(a.journal_name)],
     ['year', a.year],
-    ['volume', a.volume],
-    ['number', a.issue],
-    ['pages', a.pages && a.pages.replace('-', '--')],
+    ['volume', volume],
+    ['number', issue],
+    ['pages', pagesVal && pagesVal.replace(/[-–]/, '--')],
     ['issn', a.issn],
     ['url', a.url],
   ].filter(([, v]) => v);
@@ -57,14 +71,17 @@ export function formatArabic(a) {
   else if (authors.length > 3) authorStr = `${authors[0]} وآخرون`;
 
   const cleanTitle = String(a.title ?? '').replace(/[.،؛:]+$/g, '').trim();
+  const volume = cleanVolIssue(a.volume);
+  const issue = cleanVolIssue(a.issue);
+  const pagesVal = cleanPages(a.pages);
   const parts = [];
   if (authorStr) parts.push(authorStr);
   parts.push(`«${cleanTitle}»`);
   if (a.journal_name) parts.push(a.journal_name.trim());
-  if (a.volume) parts.push(`المجلد ${a.volume}`);
-  if (a.issue) parts.push(`العدد ${a.issue}`);
+  if (volume) parts.push(`المجلد ${volume}`);
+  if (issue) parts.push(`العدد ${issue}`);
   if (a.year) parts.push(String(a.year));
-  if (a.pages) parts.push(`ص ص ${a.pages}`);
+  if (pagesVal) parts.push(`ص ص ${pagesVal}`);
   const body = `${parts.join('، ')}.`;
   return a.url ? `${body} ${a.url}` : body;
 }
@@ -75,4 +92,4 @@ export function formatCitation(a, style = 'apa') {
   return formatApa(a);
 }
 
-export const CITE_NOTE = 'ملاحظة: ترتيب الأسماء (اللقب/الاسم) مستنتج تلقائياً، تحقق منه في صفحة المقال الأصلية قبل الاعتماد.';
+export const CITE_NOTE = 'ترتيب الاسم مستنتج تلقائياً، تحقق منه في صفحة المقال الأصلية.';

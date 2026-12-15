@@ -1,0 +1,19 @@
+{
+  "_comment": "Manual journal-id -> domain slug overrides. Always take precedence over auto-classification. Review with `npm run export-journals`.",
+  "590": "economics",
+  "623": "economics",
+  "653": "humanities",
+  "673": "multidisciplinary",
+  "689": "health_bio",
+  "716": "economics",
+  "834": "multidisciplinary",
+  "837": "multidisciplinary",
+  "881": "multidisciplinary",
+  "952": "multidisciplinary",
+  "958": "economics",
+  "982": "multidisciplinary",
+  "983": "humanities",
+  "996": "law",
+  "1005": "multidisciplinary",
+  "1010": "economics"
+}
