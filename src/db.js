@@ -185,6 +185,15 @@ export function upsertArticle(db, a) {
 export function cleanAndClassifyExistingDetailed(db, { overrides } = {}) {
   const overridePath = process.env.ASJP_JOURNAL_DOMAINS || DEFAULT_OVERRIDES_PATH;
   const overrideMap = overrides ?? loadJournalDomainOverrides(overridePath);
+  const domainPairsBefore = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT DISTINCT a.journal_id, COALESCE(a.domain, j.domain, 'unclassified') AS d
+         FROM articles a LEFT JOIN journals j ON j.id = a.journal_id
+         WHERE a.journal_id IS NOT NULL
+       )`,
+    )
+    .get().c;
   const journalRows = db.prepare('SELECT id, name, domain FROM journals').all();
   const updJournal = db.prepare('UPDATE journals SET name = ?, domain = ? WHERE id = ?');
   const journalInfoById = new Map();
@@ -270,12 +279,33 @@ export function cleanAndClassifyExistingDetailed(db, { overrides } = {}) {
       }
     }
   });
+  const journalsTotal = db.prepare('SELECT COUNT(*) AS c FROM journals').get().c;
+  const journalsWithArticles = db
+    .prepare('SELECT COUNT(DISTINCT journal_id) AS c FROM articles WHERE journal_id IS NOT NULL')
+    .get().c;
+  const domainPairsAfter = db
+    .prepare(
+      `SELECT COUNT(*) AS c FROM (
+         SELECT DISTINCT a.journal_id, COALESCE(j.domain, a.domain, 'unclassified') AS d
+         FROM articles a LEFT JOIN journals j ON j.id = a.journal_id
+         WHERE a.journal_id IS NOT NULL
+       )`,
+    )
+    .get().c;
+
   return {
     journalsUpdated,
     articlesUpdated,
     totalUpdated: journalsUpdated + articlesUpdated,
     overridesLoaded: Object.keys(overrideMap).length,
     overridesPath: overrides ? 'custom' : overridePath,
+    journals: {
+      total: journalsTotal,
+      with_articles: journalsWithArticles,
+      empty: journalsTotal - journalsWithArticles,
+      domain_pairs_before: domainPairsBefore,
+      domain_pairs_after: domainPairsAfter,
+    },
   };
 }
 

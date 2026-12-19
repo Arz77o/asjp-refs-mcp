@@ -95,8 +95,9 @@ async function crawlDomain(slug, { perDomain, minArticles, startPage, maxPages }
 
 if (flag('clean')) {
   const m = cleanAndClassifyExistingDetailed(db);
+  const j = m.journals;
   console.log(
-    `cleaned/reclassified ${m.totalUpdated} row(s) (journals_updated=${m.journalsUpdated}, articles_updated=${m.articlesUpdated}, overrides_loaded=${m.overridesLoaded})`,
+    `cleaned/reclassified ${m.totalUpdated} row(s) (journals_updated=${m.journalsUpdated}, articles_updated=${m.articlesUpdated}, overrides_loaded=${m.overridesLoaded}) | journals_total=${j.total} with_articles=${j.with_articles} empty=${j.empty} domain_pairs_before=${j.domain_pairs_before} domain_pairs_after=${j.domain_pairs_after}`,
   );
 } else if (flag('domains-list')) {
   console.log('Canonical domains:');

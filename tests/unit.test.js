@@ -168,12 +168,31 @@ test('citations: APA, BibTeX, and Arabic academic format', () => {
   const arCite = formatArabic(arRow);
   assert.equal(arCite, 'رضا جاوحدو وعبد اللطيف بلغرسة، «آثار السياسة النقدية»، مجلة العلوم الاقتصادية، المجلد 1، العدد 1، 2002، ص ص 169-185. https://asjp.cerist.dz/en/article/5957');
   assert.equal(formatCitation(arRow, 'arabic'), arCite);
+
+  // Arabic style: 1, 2, 3 (Arabic comma + و, never &), 4+ authors
+  assert.equal(
+    formatArabic({ ...arRow, authors: 'أحمد بن علي' }),
+    'أحمد بن علي، «آثار السياسة النقدية»، مجلة العلوم الاقتصادية، المجلد 1، العدد 1، 2002، ص ص 169-185. https://asjp.cerist.dz/en/article/5957',
+  );
+  const ar3 = formatArabic({ ...arRow, authors: 'حيتامة العبد; شيخاوي سيهام; مطاالي ليلى' });
+  assert.match(ar3, /^حيتامة العبد، شيخاوي سيهام، ومطاالي ليلى، «/);
+  assert.ok(!ar3.includes('&'), 'Arabic citation must never use &');
+  const ar4 = formatArabic({ ...arRow, authors: 'أحمد علي; سارة محمد; خالد عمر; ليلى حسن' });
+  assert.match(ar4, /^أحمد علي وآخرون، «/);
+
+  // APA style keeps Arabic names as-is
+  assert.match(
+    formatApa({ id: 212105, title: 'الصورة الإعلانية', authors: 'نصرالدين عبدالقادر عثمان; طارق اسماعيل محمد', journal_name: 'مجلة العلوم الاقتصادية', year: 2022, volume: '22', issue: '1', pages: '55-69', url: 'https://asjp.cerist.dz/en/article/212105' }),
+    /^نصرالدين عبدالقادر عثمان, & طارق اسماعيل محمد \(2022\)\./,
+  );
 });
 
 test('research plan & literature review: concepts, adaptive plan style, and gap detection', async () => {
   const db = seeded();
-  const concepts = extractConcepts('أثر الذكاء الاصطناعي على الإعلام في الجزائر');
-  assert.ok(concepts.some((c) => c.includes('الذكاء الاصطناعي')));
+  const concepts = extractConcepts('أثر الذكاء الاصطناعي والبلوكشين على الإعلام في الجزائر');
+  assert.equal(concepts[0], 'الذكاء الاصطناعي', 'main concept must be split cleanly from والبلوكشين');
+  assert.ok(concepts.includes('البلوكشين'));
+  assert.ok(concepts.includes('الإعلام'));
 
   const plan = await prepareResearchPlan(db, {
     title: 'أثر الذكاء الاصطناعي والبلوكشين على الإعلام في الجزائر',
@@ -182,8 +201,9 @@ test('research plan & literature review: concepts, adaptive plan style, and gap 
     fetchAbstracts: false,
   });
   assert.equal(plan.plan_style, 'binary');
+  assert.equal(plan.main_concept, 'الذكاء الاصطناعي');
   assert.ok(plan.articles.length >= 1);
-  assert.ok(plan.gaps.length >= 1, 'should report uncovered concepts like البلوكشين');
+  assert.ok(plan.gaps.some((g) => g.concept === 'البلوكشين'), 'should report uncovered concepts like البلوكشين');
   assert.match(plan.text, /ممنوع اختراع المراجع/);
 
   const csPlan = await prepareResearchPlan(db, {

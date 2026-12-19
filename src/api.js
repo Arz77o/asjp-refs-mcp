@@ -294,7 +294,12 @@ export function createAppHandler(
         fetchAbstracts: fetchAbs,
         client,
       });
-      return sendJson(200, { ...pack, articles: pack.articles.map(pub) });
+      return sendJson(200, {
+        ...pack,
+        primary_articles: pack.primary_articles.map(pub),
+        supporting_articles: pack.supporting_articles.map(pub),
+        articles: pack.articles.map(pub),
+      });
     }
     const m = /^\/(article|cite)\/(\d+)$/.exec(u.pathname);
     if (m) {
@@ -326,8 +331,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const db = openDb();
   const migration = cleanAndClassifyExistingDetailed(db);
   db._startupMigration = migration;
+  const j = migration.journals;
   console.error(
-    `[startup] build_id=${BUILD_INFO.build_id} migration: journals_updated=${migration.journalsUpdated} articles_updated=${migration.articlesUpdated} total_updated=${migration.totalUpdated} overrides_loaded=${migration.overridesLoaded} (${migration.overridesPath})`,
+    `[startup] build_id=${BUILD_INFO.build_id} migration: journals_updated=${migration.journalsUpdated} articles_updated=${migration.articlesUpdated} total_updated=${migration.totalUpdated} overrides_loaded=${migration.overridesLoaded} (${migration.overridesPath}) | journals_total=${j.total} with_articles=${j.with_articles} empty=${j.empty} domain_pairs_before=${j.domain_pairs_before} domain_pairs_after=${j.domain_pairs_after}`,
   );
   const app = createAppHandler(db);
   const port = Number(process.env.PORT ?? 8787);

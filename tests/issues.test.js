@@ -152,7 +152,7 @@ test('Issue 1: journal domain normalization, overrides, multidisciplinary filter
   // and 881 & 834 are tagged "multidisciplinary" (included by domain filters per 1d, excluded if overridden to another discipline)
   const ctx = openTestDb();
   try {
-    const econ = listJournals(ctx.db, { domain: 'economics', limit: 100 });
+    const econ = listJournals(ctx.db, { domain: 'economics', limit: 200 });
     const byId = new Map(econ.map((j) => [j.id, j]));
 
     assert.equal(byId.get(590)?.domain, 'economics');
@@ -164,7 +164,7 @@ test('Issue 1: journal domain normalization, overrides, multidisciplinary filter
 
     // If override file sets 881 and 834 to humanities/law, economics filter excludes them
     cleanAndClassifyExisting(ctx.db, { overrides: { '590': 'economics', '623': 'economics', '881': 'humanities', '834': 'law' } });
-    const econAfterOverride = listJournals(ctx.db, { domain: 'economics', limit: 100 });
+    const econAfterOverride = listJournals(ctx.db, { domain: 'economics', limit: 200 });
     const idsAfterOverride = new Set(econAfterOverride.map((j) => j.id));
     assert.ok(idsAfterOverride.has(590));
     assert.ok(idsAfterOverride.has(623));
@@ -199,9 +199,20 @@ test('Issue 2 & 4: prepare_research_plan filters irrelevant hits, enforces full-
     const ids = plan.articles.map((a) => a.id);
     assert.equal(ids.length, new Set(ids).size, 'articles must be deduped by id');
     assert.ok(!ids.includes(238152), 'plan must NOT contain irrelevant article 238152');
-    assert.ok(ids.includes(282096), 'plan must contain article 282096');
+    assert.ok(plan.articles.length >= 1, 'plan must return at least 1 relevant article');
+    assert.equal(plan.main_concept, 'التسويق الإلكتروني');
 
-    for (const a of plan.articles) {
+    // Every returned article must match the main concept and be strictly ordered by matched concept count desc
+    for (let i = 0; i < plan.articles.length; i++) {
+      const a = plan.articles[i];
+      assert.ok(a.matchedMainConcept, `article ${a.id} must match main concept "${plan.main_concept}"`);
+      assert.ok(a.matchedConcepts.includes(plan.main_concept), `article ${a.id} matchedConcepts must include main concept`);
+      if (i > 0) {
+        assert.ok(
+          plan.articles[i - 1].matchedConcepts.length >= a.matchedConcepts.length,
+          'articles must be sorted by matched concept count descending',
+        );
+      }
       if (a.matchedFullTitle || a.matchedAxes.includes('العنوان الكامل')) {
         for (const c of concepts) {
           const inSingleField =
@@ -213,6 +224,15 @@ test('Issue 2 & 4: prepare_research_plan filters irrelevant hits, enforces full-
       }
       assert.ok(a.matchedConcepts.length >= 1, `article ${a.id} must match at least 1 whole concept`);
     }
+    assert.ok(
+      plan.primary_articles.every((a) => a.matchedConcepts.length >= 2),
+      'primary_articles must only contain multi-concept matches',
+    );
+    assert.ok(
+      plan.supporting_articles.every((a) => a.matchedConcepts.length === 1),
+      'supporting_articles must only contain single-concept matches',
+    );
+    assert.match(plan.text, /المراجع المساندة — Supporting Refs/);
 
     assert.match(plan.text, /الفهرس الحالي يضم \d+ مقال من \d+ مجلة \(من ~300,000 مقال في ASJP\)/);
     assert.match(plan.text, /لم تتوفر مراجع كافية في الفهرس الحالي لهذا المحور/);
@@ -229,7 +249,11 @@ test('Issue 2 & 4: prepare_research_plan filters irrelevant hits, enforces full-
     const shortIds = shortPlan.articles.map((a) => a.id);
     assert.ok(!shortIds.includes(144830), 'article 144830 matching 0 concepts must be excluded');
     assert.ok(!shortIds.includes(144832), 'article 144832 matching 0 concepts must be excluded');
+    for (const secondaryOnlyId of [212105, 144827, 123778, 135420]) {
+      assert.ok(!shortIds.includes(secondaryOnlyId), `article ${secondaryOnlyId} matching only secondary concept must be excluded`);
+    }
     for (const a of shortPlan.articles) {
+      assert.ok(a.matchedMainConcept, `article ${a.id} must match main concept`);
       if (a.matchedFullTitle || a.matchedAxes.includes('العنوان الكامل')) {
         for (const c of shortConcepts) {
           const inSingleField =
@@ -396,12 +420,15 @@ test('Issue 3: dirty metadata cleaning (titles, bilingual authors, tatweel, vol/
     assert.match(formatBibtex({ id: 1, title: 'T', authors: 'A B', pages: '10–20' }), /pages = \{10--20\}/);
     assert.ok(!formatBibtex({ id: 1, title: 'T', authors: 'A B', pages: '0-0' }).includes('pages ='));
 
-    // Running migration again is idempotent (0 rows updated)
+    // Running migration again is idempotent (0 rows updated) and reports journal reconciliation
     const detailed = cleanAndClassifyExistingDetailed(ctx.db);
     assert.equal(typeof detailed.journalsUpdated, 'number');
     assert.equal(typeof detailed.articlesUpdated, 'number');
     assert.equal(detailed.totalUpdated, 0);
     assert.ok(detailed.overridesLoaded >= 1);
+    assert.ok(detailed.journals && typeof detailed.journals.total === 'number');
+    assert.equal(detailed.journals.domain_pairs_before, detailed.journals.domain_pairs_after);
+    assert.equal(detailed.journals.total, detailed.journals.with_articles + detailed.journals.empty);
     assert.equal(cleanAndClassifyExisting(ctx.db), 0);
   } finally {
     ctx.cleanup();

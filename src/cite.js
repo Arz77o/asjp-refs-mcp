@@ -67,7 +67,7 @@ export function formatArabic(a) {
   let authorStr = '';
   if (authors.length === 1) authorStr = authors[0];
   else if (authors.length === 2) authorStr = `${authors[0]} و${authors[1]}`;
-  else if (authors.length === 3) authorStr = `${authors[0]}، ${authors[1]}، ${authors[2]}`;
+  else if (authors.length === 3) authorStr = `${authors[0]}، ${authors[1]}، و${authors[2]}`;
   else if (authors.length > 3) authorStr = `${authors[0]} وآخرون`;
 
   const cleanTitle = String(a.title ?? '').replace(/[.،؛:]+$/g, '').trim();
