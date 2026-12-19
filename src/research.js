@@ -185,7 +185,27 @@ export async function prepareResearchPlan(
   const mainConcept = effectiveConcepts[0];
 
   const byId = new Map();
+  // Whole-index (domain-filtered) per-concept pool, independent of the main-concept filter
+  const conceptPoolByConcept = new Map(effectiveConcepts.map((c) => [c, new Map()]));
   let usedFallbackCrossDomain = false;
+
+  const absorbConceptRow = (concept, row) => {
+    const pool = conceptPoolByConcept.get(concept);
+    if (!pool) return null;
+    const ev = evaluateCandidate(row, [concept]);
+    if (!ev.matchedConcepts.includes(concept) || ev.planScore < MIN_PLAN_SCORE) return null;
+    const entry = {
+      ...row,
+      planScore: ev.planScore,
+      inTitleKeywords: ev.titleKeywordConcepts.includes(concept),
+    };
+    const existing = pool.get(row.id);
+    if (!existing || entry.planScore > existing.planScore) {
+      pool.set(row.id, entry);
+      return entry;
+    }
+    return existing;
+  };
 
   const absorbRow = (row) => {
     const ev = evaluateCandidate(row, effectiveConcepts);
@@ -211,21 +231,26 @@ export async function prepareResearchPlan(
   };
 
   // Search strictly with AND on tokens, NO OR fallback:
-  // 1. Main concept alone (higher limit so all local hits are captured)
+  // 1. Every concept independently over the (domain-filtered) index so coverage & other-axis refs are complete
   // 2. Main concept paired with each secondary concept so multi-concept intersections are never crowded out
   const runBatch = (useDomain) => {
-    const mainRows = search(db, {
-      query: mainConcept,
-      domain: useDomain ? requestedDomain : null,
-      lang,
-      yearFrom,
-      yearTo,
-      limit: 100,
-      allowOrFallback: false,
-      expandSynonyms: false,
-      stripStopWords: false,
-    });
-    for (const r of mainRows) absorbRow(r);
+    for (const concept of effectiveConcepts) {
+      const conceptRows = search(db, {
+        query: concept,
+        domain: useDomain ? requestedDomain : null,
+        lang,
+        yearFrom,
+        yearTo,
+        limit: 200,
+        allowOrFallback: false,
+        expandSynonyms: false,
+        stripStopWords: false,
+      });
+      for (const r of conceptRows) {
+        absorbConceptRow(concept, r);
+        if (concept === mainConcept) absorbRow(r);
+      }
+    }
 
     for (const concept of effectiveConcepts.slice(1)) {
       const pairRows = search(db, {
@@ -249,13 +274,20 @@ export async function prepareResearchPlan(
     runBatch(false);
   }
 
-  // Compute initial title/keywords coverage per concept (across admitted candidates)
+  // Compute title/keywords coverage per concept across the WHOLE (domain-filtered) index,
+  // independent of the main-concept filter.
   const countTitleKeywordHits = (concept) => {
-    let count = 0;
-    for (const a of byId.values()) {
-      if (a.titleKeywordConcepts.includes(concept)) count++;
+    const ids = new Set();
+    const pool = conceptPoolByConcept.get(concept);
+    if (pool) {
+      for (const a of pool.values()) {
+        if (a.inTitleKeywords) ids.add(a.id);
+      }
     }
-    return count;
+    for (const a of byId.values()) {
+      if (a.titleKeywordConcepts.includes(concept)) ids.add(a.id);
+    }
+    return ids.size;
   };
 
   // Optional live ASJP fallback for missing concepts (paired with mainConcept for secondary axes)
@@ -272,6 +304,7 @@ export async function prepareResearchPlan(
           if (normalizedLang && String(r.lang ?? '').trim().toLowerCase().slice(0, 2) !== normalizedLang) continue;
           if (yearFrom != null && (r.year == null || r.year < yearFrom)) continue;
           if (yearTo != null && (r.year == null || r.year > yearTo)) continue;
+          absorbConceptRow(c, r);
           const isNew = !byId.has(r.id);
           if (absorbRow(r) && isNew) liveFallbackHits++;
         }
@@ -335,6 +368,7 @@ export async function prepareResearchPlan(
               bestScore: -ev.planScore,
             };
             ranked[idx] = refreshed;
+            for (const c of effectiveConcepts) absorbConceptRow(c, updated);
             if (ev.matchedMainConcept && ev.matchedConcepts.length >= 1) byId.set(updated.id, refreshed);
             else byId.delete(updated.id);
             enrichedCount++;
@@ -356,6 +390,25 @@ export async function prepareResearchPlan(
     : ranked;
   const supportingArticles = effectiveConcepts.length > 1
     ? ranked.filter((a) => a.matchedConcepts.length === 1)
+    : [];
+
+  // Top 3–5 articles per non-main concept across the whole (domain-filtered) index
+  const rankedIds = new Set(ranked.map((a) => a.id));
+  const otherAxesArticles = effectiveConcepts.length > 1
+    ? effectiveConcepts.slice(1).map((c) => {
+        const pool = conceptPoolByConcept.get(c);
+        const sorted = pool
+          ? [...pool.values()]
+              .filter((a) => !rankedIds.has(a.id))
+              .sort((a, b) => b.planScore - a.planScore || (b.year ?? 0) - (a.year ?? 0) || a.id - b.id)
+              .slice(0, 5)
+          : [];
+        return {
+          concept: c,
+          total: countTitleKeywordHits(c),
+          articles: sorted,
+        };
+      })
     : [];
 
   // Determine effective domain & plan methodology style
@@ -419,10 +472,7 @@ export async function prepareResearchPlan(
   lines.push(`2. إذا كان أحد محاور العنوان مصنّفاً كـ «فجوة» أو «تغطية محدودة»، صرّح بوضوح للطالب: «لم تتوفر مراجع كافية في الفهرس الحالي لهذا المحور»، واقترح عليه البحث مباشرةً في موقع asjp.cerist.dz أو تجربة كلمات بحث بديلة (بالعربية والفرنسية)، ولا تخترع أي مرجع لتغطيته.`);
   lines.push(`3. صُغ إشكالية واضحة، وفرضيات/أسئلة فرعية، ثم وزّع الخطة وفق الهيكل المنهجي المحدد أعلاه.`);
 
-  if (!ranked.length) {
-    lines.push(`\n## المراجع الحقيقية المتوفرة في الفهرس الحالي (0)`);
-    lines.push(`لا توجد مراجع مطابقة للمحور الرئيسي «${mainConcept}» في الفهرس الحالي لهذا العنوان. يُنصح الطالب بالبحث مباشرةً في https://asjp.cerist.dz أو تجربة كلمات مفتاحية أوسع أو بالفرنسية.`);
-  } else if (effectiveConcepts.length > 1) {
+  if (effectiveConcepts.length > 1) {
     lines.push(`\n## المراجع الرئيسية المتطابقة مع أكثر من محور (${primaryArticles.length})`);
     if (!primaryArticles.length) {
       lines.push(`لا توجد مراجع في الفهرس الحالي تطابق أكثر من محور في آنٍ واحد. يُنصح بالبحث مباشرةً في https://asjp.cerist.dz.`);
@@ -440,6 +490,25 @@ export async function prepareResearchPlan(
         lines.push(`\n${renderResult(a, { withAbstract: true })}\n  محاور التطابق (1/${effectiveConcepts.length}): ${a.matchedAxes.join(' | ')}`);
       }
     }
+
+    lines.push(`\n## مراجع للمحاور الأخرى`);
+    for (const grp of otherAxesArticles) {
+      if (grp.articles.length) {
+        lines.push(`\n### محور «${grp.concept}» (${grp.total} مرجع في الفهرس الحالي — عرض أفضل ${grp.articles.length})`);
+        for (const a of grp.articles) {
+          lines.push(`\n${renderResult(a, { withAbstract: true })}\n  محاور التطابق: ${grp.concept}`);
+        }
+      } else if (grp.total > 0) {
+        lines.push(`\n### محور «${grp.concept}» (${grp.total} مرجع في الفهرس الحالي)`);
+        lines.push(`جميع المراجع المطابقة لهذا المحور مدرجة أعلاه.`);
+      } else {
+        lines.push(`\n### محور «${grp.concept}» (0 مرجع في الفهرس الحالي)`);
+        lines.push(`لا توجد مراجع مطابقة لهذا المحور في الفهرس الحالي. يُنصح بالبحث مباشرةً في https://asjp.cerist.dz.`);
+      }
+    }
+  } else if (!ranked.length) {
+    lines.push(`\n## المراجع الحقيقية المتوفرة في الفهرس الحالي (0)`);
+    lines.push(`لا توجد مراجع مطابقة للمحور الرئيسي «${mainConcept}» في الفهرس الحالي لهذا العنوان. يُنصح الطالب بالبحث مباشرةً في https://asjp.cerist.dz أو تجربة كلمات مفتاحية أوسع أو بالفرنسية.`);
   } else {
     lines.push(`\n## المراجع الحقيقية المتوفرة في الفهرس الحالي (${ranked.length})`);
     for (const a of ranked) {
@@ -461,6 +530,7 @@ export async function prepareResearchPlan(
     gaps,
     primary_articles: primaryArticles,
     supporting_articles: supportingArticles,
+    other_axes_articles: otherAxesArticles,
     articles: orderedArticles,
     text: lines.join('\n'),
   };

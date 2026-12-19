@@ -298,6 +298,10 @@ export function createAppHandler(
         ...pack,
         primary_articles: pack.primary_articles.map(pub),
         supporting_articles: pack.supporting_articles.map(pub),
+        other_axes_articles: (pack.other_axes_articles ?? []).map((g) => ({
+          ...g,
+          articles: g.articles.map(pub),
+        })),
         articles: pack.articles.map(pub),
       });
     }

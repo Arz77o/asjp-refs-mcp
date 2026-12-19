@@ -41,9 +41,29 @@ function seedRegressionFixtureDb(dbPath) {
       lang: 'ar', url: 'https://asjp.cerist.dz/en/article/189084',
     });
     upsertArticle(db, {
+      id: 123778, journal_id: 623, title: 'دور التسويق الفيروسي في اتخاذ قرار الشراء -دراسة حالة مؤسسة اوريفليم-',
+      authors: 'عائشة بوعامر', volume: '2', issue: '2', year: 2019, pages: '81-101', lang: 'ar',
+      url: 'https://asjp.cerist.dz/en/article/123778',
+    });
+    upsertArticle(db, {
+      id: 144827, journal_id: 63, title: 'بين حدة النزاع و درجة التوافق بين الأزواج في صنع قرار الشراء',
+      authors: 'Bouali Soufyane; Douha Selma', volume: '20', issue: '2', year: 2020, pages: '369-378', lang: 'ar',
+      url: 'https://asjp.cerist.dz/en/article/144827',
+    });
+    upsertArticle(db, {
       id: 212105, journal_id: 63, title: 'الصورة الإعلانية وأثرها على قرارات الشراء لدى المستهلكين',
       authors: 'باحث تجريبي', volume: '12', issue: '2', year: 2022, lang: 'ar',
       url: 'https://asjp.cerist.dz/en/article/212105',
+    });
+    upsertArticle(db, {
+      id: 219192, journal_id: 63, title: 'مدى تأثير تغليف المنتجات الغذائية على سلوك المستهلك الجزائري',
+      authors: 'باحث رابع', volume: '10', issue: '1', year: 2022, lang: 'ar',
+      url: 'https://asjp.cerist.dz/en/article/219192',
+    });
+    upsertArticle(db, {
+      id: 255046, journal_id: 623, title: 'سلوك المستهلك الجزائري تجاه التجارة الرقمية',
+      authors: 'باحث ثالث', volume: '7', issue: '2', year: 2024, lang: 'ar',
+      url: 'https://asjp.cerist.dz/en/article/255046',
     });
     upsertArticle(db, {
       id: 238152, journal_id: 881, title: 'النظرية العامة للقرار الإداري في ظل المستجدات الإلكترونية',
@@ -233,6 +253,28 @@ test('Issue 2 & 4: prepare_research_plan filters irrelevant hits, enforces full-
       'supporting_articles must only contain single-concept matches',
     );
     assert.match(plan.text, /المراجع المساندة — Supporting Refs/);
+    assert.match(plan.text, /## مراجع للمحاور الأخرى/);
+
+    // Whole-index per-concept coverage independent of the main-concept filter
+    const covByConcept = new Map(plan.coverage.map((c) => [c.concept, c]));
+    assert.ok(covByConcept.get('التسويق الإلكتروني')?.count >= 1);
+    assert.ok(
+      covByConcept.get('قرار الشراء')?.count >= 3,
+      `expected coverage(قرار الشراء) >= 3, got ${covByConcept.get('قرار الشراء')?.count}`,
+    );
+    assert.equal(covByConcept.get('قرار الشراء')?.status, 'covered');
+    assert.ok(
+      covByConcept.get('المستهلك الجزائري')?.count >= 3,
+      `expected coverage(المستهلك الجزائري) >= 3, got ${covByConcept.get('المستهلك الجزائري')?.count}`,
+    );
+    assert.equal(covByConcept.get('المستهلك الجزائري')?.status, 'covered');
+
+    const otherBuy = plan.other_axes_articles.find((g) => g.concept === 'قرار الشراء');
+    const otherCons = plan.other_axes_articles.find((g) => g.concept === 'المستهلك الجزائري');
+    assert.ok(otherBuy && otherBuy.articles.length >= 3 && otherBuy.articles.length <= 5);
+    assert.ok(otherBuy.articles.some((a) => a.id === 212105), 'other-axis refs for قرار الشراء must include 212105');
+    assert.ok(otherCons && otherCons.articles.length >= 3 && otherCons.articles.length <= 5);
+    assert.ok(otherCons.articles.some((a) => a.id === 275697), 'other-axis refs for المستهلك الجزائري must include 275697');
 
     assert.match(plan.text, /الفهرس الحالي يضم \d+ مقال من \d+ مجلة \(من ~300,000 مقال في ASJP\)/);
     assert.match(plan.text, /لم تتوفر مراجع كافية في الفهرس الحالي لهذا المحور/);
