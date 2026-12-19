@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAppHandler } from '../src/api.js';
 import { CITE_NOTE, formatApa, formatArabic, formatBibtex } from '../src/cite.js';
-import { cleanAndClassifyExisting, getArticle, inTransaction, listJournals, openDb, upsertArticle, upsertJournal } from '../src/db.js';
+import { cleanAndClassifyExisting, cleanAndClassifyExistingDetailed, getArticle, inTransaction, listJournals, openDb, upsertArticle, upsertJournal } from '../src/db.js';
 import { classifyJournalDomain } from '../src/domains.js';
 import { exportJournalsCsv } from '../src/export-journals.js';
 import { renderResult } from '../src/format.js';
@@ -214,10 +214,32 @@ test('Issue 2 & 4: prepare_research_plan filters irrelevant hits, enforces full-
       assert.ok(a.matchedConcepts.length >= 1, `article ${a.id} must match at least 1 whole concept`);
     }
 
-    assert.match(plan.text, /الفهرس الحالي: \d+ مقال من \d+ مجلة \(جزء صغير من ASJP\)/);
+    assert.match(plan.text, /الفهرس الحالي يضم \d+ مقال من \d+ مجلة \(من ~300,000 مقال في ASJP\)/);
     assert.match(plan.text, /لم تتوفر مراجع كافية في الفهرس الحالي لهذا المحور/);
     assert.ok(!plan.text.includes('لم تتوفر مراجع كافية في ASJP لهذا المحور'));
     assert.match(plan.text, /asjp\.cerist\.dz/);
+
+    const shortTitle = 'أثر التسويق الإلكتروني على قرار الشراء';
+    const shortConcepts = extractConcepts(shortTitle);
+    const shortPlan = await prepareResearchPlan(ctx.db, {
+      title: shortTitle,
+      domain: 'economics',
+      fetchAbstracts: false,
+    });
+    const shortIds = shortPlan.articles.map((a) => a.id);
+    assert.ok(!shortIds.includes(144830), 'article 144830 matching 0 concepts must be excluded');
+    assert.ok(!shortIds.includes(144832), 'article 144832 matching 0 concepts must be excluded');
+    for (const a of shortPlan.articles) {
+      if (a.matchedFullTitle || a.matchedAxes.includes('العنوان الكامل')) {
+        for (const c of shortConcepts) {
+          const inSingleField =
+            matchesConceptInText(a.title ?? '', c) ||
+            matchesConceptInText(a.keywords ?? '', c) ||
+            matchesConceptInText(a.abstract ?? '', c);
+          assert.ok(inSingleField, `article ${a.id} labeled العنوان الكامل must match "${c}"`);
+        }
+      }
+    }
 
     const plan2 = await prepareResearchPlan(ctx.db, { title, domain: 'economics', fetchAbstracts: false });
     assert.deepEqual(plan2.articles.map((a) => a.id), ids, 'ranking must be stable');
@@ -375,6 +397,11 @@ test('Issue 3: dirty metadata cleaning (titles, bilingual authors, tatweel, vol/
     assert.ok(!formatBibtex({ id: 1, title: 'T', authors: 'A B', pages: '0-0' }).includes('pages ='));
 
     // Running migration again is idempotent (0 rows updated)
+    const detailed = cleanAndClassifyExistingDetailed(ctx.db);
+    assert.equal(typeof detailed.journalsUpdated, 'number');
+    assert.equal(typeof detailed.articlesUpdated, 'number');
+    assert.equal(detailed.totalUpdated, 0);
+    assert.ok(detailed.overridesLoaded >= 1);
     assert.equal(cleanAndClassifyExisting(ctx.db), 0);
   } finally {
     ctx.cleanup();
@@ -428,8 +455,25 @@ test('Issue 4, 5 & Regression via MCP tools: get_citation(282096 & -1), search n
     assert.ok(!noHit.isError);
     const noHitText = noHit.content[0].text;
     assert.match(noHitText, /No articles found for "xqzvwk blorptastic"/i);
-    assert.match(noHitText, /الفهرس الحالي: \d+ مقال من \d+ مجلة \(جزء صغير من ASJP\)/);
+    assert.match(noHitText, /الفهرس الحالي يضم \d+ مقال من \d+ مجلة \(من ~300,000 مقال في ASJP\)/);
     assert.match(noHitText, /asjp\.cerist\.dz/);
+
+    // /version, /domains build_id, and MCP list_domains include build_id & multidisciplinary
+    const verRes = await fetch(`${base}/version`);
+    assert.equal(verRes.status, 200);
+    const ver = await verRes.json();
+    assert.ok(ver.build_id, '/version must expose build_id');
+    assert.ok(ver.overrides_loaded >= 1, '/version must report loaded overrides');
+
+    const domHttp = await (await fetch(`${base}/domains`)).json();
+    assert.equal(domHttp.build_id, ver.build_id, '/domains must expose matching build_id');
+    assert.ok(domHttp.domains.some((d) => d.slug === 'multidisciplinary'), '/domains must include multidisciplinary');
+
+    const domMcp = await callMcpTool(base, 'list_domains', {});
+    assert.ok(!domMcp.isError);
+    const domMcpText = domMcp.content[0].text;
+    assert.ok(domMcpText.includes(ver.build_id), 'MCP list_domains must include build_id');
+    assert.match(domMcpText, /multidisciplinary/);
 
     // Regression: get_article(282096) returns abstract, keywords, and PDF link
     const artRes = await callMcpTool(base, 'get_article', { id: 282096 });

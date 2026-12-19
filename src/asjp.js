@@ -115,7 +115,14 @@ export async function fetchArticleDetails(db, id, client = new AsjpClient()) {
   const d = parseArticlePage(html);
   const row = getArticle(db, id);
   if (!row) return null;
-  upsertArticle(db, { ...row, ...Object.fromEntries(Object.entries(d).filter(([, v]) => v)), detail_at: new Date().toISOString() });
+  const patch = Object.fromEntries(Object.entries(d).filter(([k, v]) => v && k !== 'title'));
+  if (
+    d.title &&
+    (!row.title || d.title.length > row.title.length || /(?:\.\.\.|…)\s*$/.test(row.title))
+  ) {
+    patch.title = d.title;
+  }
+  upsertArticle(db, { ...row, ...patch, detail_at: new Date().toISOString() });
   return getArticle(db, id);
 }
 

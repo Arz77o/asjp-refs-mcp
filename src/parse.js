@@ -345,6 +345,7 @@ export function parseArticlePage(html) {
   if (abstract && abstract.length > 4000) abstract = abstract.slice(0, 4000);
 
   return {
+    title: clean(meta($, 'citation_title') ?? '') || null,
     abstract,
     keywords: cleanKeywords(meta($, 'citation_keywords')),
     issn: meta($, 'citation_issn') ?? null,

@@ -8,7 +8,7 @@
 // Options: --delay 1500 (ms between requests), --min-articles 5, --max-pages 4.
 // Set ASJP_CONTACT=you@example.com so ASJP admins can reach you.
 import { AsjpClient, fetchArticleDetails } from './asjp.js';
-import { cleanAndClassifyExisting, inTransaction, openDb, stats, upsertArticle, upsertJournal } from './db.js';
+import { cleanAndClassifyExistingDetailed, inTransaction, openDb, stats, upsertArticle, upsertJournal } from './db.js';
 import { DOMAINS, STARTER_DOMAINS, getDomainInfo, resolveDomain } from './domains.js';
 import { parseDomainJournalsPage, parseDomainListPage, parseJournalPage } from './parse.js';
 
@@ -94,8 +94,10 @@ async function crawlDomain(slug, { perDomain, minArticles, startPage, maxPages }
 }
 
 if (flag('clean')) {
-  const n = cleanAndClassifyExisting(db);
-  console.log(`cleaned/reclassified ${n} row(s)`);
+  const m = cleanAndClassifyExistingDetailed(db);
+  console.log(
+    `cleaned/reclassified ${m.totalUpdated} row(s) (journals_updated=${m.journalsUpdated}, articles_updated=${m.articlesUpdated}, overrides_loaded=${m.overridesLoaded})`,
+  );
 } else if (flag('domains-list')) {
   console.log('Canonical domains:');
   for (const d of DOMAINS) {

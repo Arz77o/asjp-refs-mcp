@@ -19,8 +19,10 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createMcpHandler } from '@modelcontextprotocol/server';
+import { BUILD_INFO } from './build-info.js';
 import { CITE_NOTE, formatCitation } from './cite.js';
-import { detailedStats, ensureDbReady, getArticle, listDomains, listJournals, openDb, search, stats } from './db.js';
+import { cleanAndClassifyExistingDetailed, detailedStats, ensureDbReady, getArticle, listDomains, listJournals, openDb, search, stats } from './db.js';
+import { loadJournalDomainOverrides } from './domains.js';
 import { createMcpServer } from './mcp.js';
 import { prepareResearchPlan } from './research.js';
 
@@ -123,6 +125,7 @@ function renderLandingPage(req, dbStats, domains) {
   <div class="card">
     <h2>واجهة REST API</h2>
     <pre>GET ${origin}/health
+GET ${origin}/version
 GET ${origin}/stats
 GET ${origin}/domains
 GET ${origin}/journals?domain=economics
@@ -176,7 +179,25 @@ export function createAppHandler(
       return;
     }
     if (u.pathname === '/health' && req.method === 'GET') {
-      return sendJson(200, { ok: true, ...stats(db), fts5_enabled: Boolean(db._hasFts5) });
+      return sendJson(200, {
+        ok: true,
+        build_id: BUILD_INFO.build_id,
+        version: BUILD_INFO.version,
+        migration: db._startupMigration ?? null,
+        ...stats(db),
+        fts5_enabled: Boolean(db._hasFts5),
+      });
+    }
+    if (u.pathname === '/version' && req.method === 'GET') {
+      const overridesLoaded = db._startupMigration?.overridesLoaded ?? Object.keys(loadJournalDomainOverrides()).length;
+      return sendJson(200, {
+        name: 'asjp-refs-mcp',
+        ...BUILD_INFO,
+        fts5_enabled: Boolean(db._hasFts5),
+        overrides_loaded: overridesLoaded,
+        migration: db._startupMigration ?? null,
+        stats: stats(db),
+      });
     }
     if (u.pathname === '/stats' && req.method === 'GET') {
       return sendJson(200, detailedStats(db));
@@ -233,7 +254,11 @@ export function createAppHandler(
     const num = (k) => (u.searchParams.get(k) ? Number(u.searchParams.get(k)) : undefined);
 
     if (u.pathname === '/domains') {
-      return sendJson(200, { domains: listDomains(db) });
+      return sendJson(200, {
+        build_id: BUILD_INFO.build_id,
+        version: BUILD_INFO.version,
+        domains: listDomains(db),
+      });
     }
     if (u.pathname === '/journals') {
       const domain = u.searchParams.get('domain') || undefined;
@@ -299,6 +324,11 @@ export function handle(req, res) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   await ensureDbReady();
   const db = openDb();
+  const migration = cleanAndClassifyExistingDetailed(db);
+  db._startupMigration = migration;
+  console.error(
+    `[startup] build_id=${BUILD_INFO.build_id} migration: journals_updated=${migration.journalsUpdated} articles_updated=${migration.articlesUpdated} total_updated=${migration.totalUpdated} overrides_loaded=${migration.overridesLoaded} (${migration.overridesPath})`,
+  );
   const app = createAppHandler(db);
   const port = Number(process.env.PORT ?? 8787);
   const host = process.env.HOST ?? (process.env.PORT ? '0.0.0.0' : '127.0.0.1');

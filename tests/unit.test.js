@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fetchArticleDetails } from '../src/asjp.js';
 import { normalize, queryGroups } from '../src/normalize.js';
 import { cleanAuthors, cleanKeywords, parseArticlePage, parseDomainJournalsPage, parseDomainListPage, parseJournalPage, parseLiveSearchPage } from '../src/parse.js';
 import { formatApa, formatArabic, formatBibtex, formatCitation } from '../src/cite.js';
@@ -53,6 +54,7 @@ test('parseJournalPage: Arabic labels', () => {
 
 test('parseArticlePage: abstract, keywords, no emails', () => {
   const d = parseArticlePage(fx('article.html'));
+  assert.equal(d.title, 'Le portail algérien des revues scientifiques');
   assert.match(d.abstract, /étude descriptive/);
   assert.match(d.abstract, /ASJP portal/);
   assert.ok(!/@/.test(JSON.stringify(d)), 'emails must not be extracted');
@@ -235,7 +237,7 @@ test('data cleaning: duplicate authors, broken Arabic keywords, and live search 
   assert.match(parsed[0].abstract, /التكوين/);
 });
 
-test('IDF ranking, stop-word removal, academic synonyms, and article-level domain classification', () => {
+test('IDF ranking, stop-word removal, academic synonyms, and article-level domain classification', async () => {
   // Stop words removed & synonyms expanded
   const groups = queryGroups('التكوين في المؤسسات الاقتصادية');
   assert.ok(!groups.some((g) => g.primary === 'في'), 'Arabic stop word في must be stripped');
@@ -313,5 +315,30 @@ test('IDF ranking, stop-word removal, academic synonyms, and article-level domai
     // cleanAndClassifyExisting cleans cleanly and is idempotent
     assert.equal(typeof cleanAndClassifyExisting(db), 'number');
     assert.equal(cleanAndClassifyExisting(db), 0);
+  }
+
+  // fetchArticleDetails upgrades truncated/shorter titles from citation_title, never shortens longer ones
+  const titleDb = openDb(':memory:');
+  try {
+    upsertJournal(titleDb, { id: 826, name: 'Test Journal', domain: 'economics' });
+    upsertArticle(titleDb, { id: 100, journal_id: 826, title: 'E-marketing and consumer protection mechanis...', year: 2021, lang: 'en', url: 'https://asjp.cerist.dz/en/article/100' });
+    upsertArticle(titleDb, { id: 101, journal_id: 826, title: 'A much longer existing Arabic and English title that must never be shortened', year: 2021, lang: 'en', url: 'https://asjp.cerist.dz/en/article/101' });
+    const mockClient = {
+      async getHtml(path) {
+        if (path === '/en/article/100') {
+          return '<html><head><meta name="citation_title" content="E-marketing and consumer protection mechanisms"></head></html>';
+        }
+        if (path === '/en/article/101') {
+          return '<html><head><meta name="citation_title" content="Short title"></head></html>';
+        }
+        return null;
+      },
+    };
+    const upgraded = await fetchArticleDetails(titleDb, 100, mockClient);
+    assert.equal(upgraded.title, 'E-marketing and consumer protection mechanisms');
+    const kept = await fetchArticleDetails(titleDb, 101, mockClient);
+    assert.equal(kept.title, 'A much longer existing Arabic and English title that must never be shortened');
+  } finally {
+    titleDb.close();
   }
 });

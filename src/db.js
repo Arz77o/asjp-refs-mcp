@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { classifyJournalDomain, getDomainInfo, inferArticleDomain, loadJournalDomainOverrides, resolveDomain } from './domains.js';
+import { DEFAULT_OVERRIDES_PATH, classifyJournalDomain, getDomainInfo, inferArticleDomain, loadJournalDomainOverrides, resolveDomain } from './domains.js';
 import { queryGroups, searchText } from './normalize.js';
 import { cleanAuthorsDetailed, cleanKeywords, cleanText, cleanVolIssue } from './parse.js';
 
@@ -182,12 +182,14 @@ export function upsertArticle(db, a) {
  * - Cleans tatweel/whitespace in titles and journal_name, repairs keywords, converts "0"/"" volume/issue to NULL.
  * - Syncs article domains to their journal's domain and refreshes FTS5 rows.
  */
-export function cleanAndClassifyExisting(db, { overrides } = {}) {
-  const overrideMap = overrides ?? loadJournalDomainOverrides();
+export function cleanAndClassifyExistingDetailed(db, { overrides } = {}) {
+  const overridePath = process.env.ASJP_JOURNAL_DOMAINS || DEFAULT_OVERRIDES_PATH;
+  const overrideMap = overrides ?? loadJournalDomainOverrides(overridePath);
   const journalRows = db.prepare('SELECT id, name, domain FROM journals').all();
   const updJournal = db.prepare('UPDATE journals SET name = ?, domain = ? WHERE id = ?');
   const journalInfoById = new Map();
-  let updated = 0;
+  let journalsUpdated = 0;
+  let articlesUpdated = 0;
 
   inTransaction(db, () => {
     for (const j of journalRows) {
@@ -201,7 +203,7 @@ export function cleanAndClassifyExisting(db, { overrides } = {}) {
       journalInfoById.set(j.id, { name: nextName, domain: nextDomain });
       if (nextName !== j.name || nextDomain !== j.domain) {
         updJournal.run(n(nextName), n(nextDomain), j.id);
-        updated++;
+        journalsUpdated++;
       }
     }
 
@@ -264,11 +266,21 @@ export function cleanAndClassifyExisting(db, { overrides } = {}) {
           r.id,
         );
         refreshFts(db, r.id);
-        updated++;
+        articlesUpdated++;
       }
     }
   });
-  return updated;
+  return {
+    journalsUpdated,
+    articlesUpdated,
+    totalUpdated: journalsUpdated + articlesUpdated,
+    overridesLoaded: Object.keys(overrideMap).length,
+    overridesPath: overrides ? 'custom' : overridePath,
+  };
+}
+
+export function cleanAndClassifyExisting(db, opts = {}) {
+  return cleanAndClassifyExistingDetailed(db, opts).totalUpdated;
 }
 
 function refreshFts(db, id) {

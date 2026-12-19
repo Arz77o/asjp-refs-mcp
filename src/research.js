@@ -361,7 +361,7 @@ export async function prepareResearchPlan(
   const gaps = coverage.filter((c) => c.status !== 'covered');
 
   const idxStats = stats(db);
-  const coverageHeader = `الفهرس الحالي: ${idxStats.articles} مقال من ${idxStats.journals} مجلة (جزء صغير من ASJP) — يُنصح أيضاً بالبحث مباشرةً في https://asjp.cerist.dz`;
+  const coverageHeader = `الفهرس الحالي يضم ${idxStats.articles} مقال من ${idxStats.journals} مجلة (من ~300,000 مقال في ASJP) — يُنصح أيضاً بالبحث مباشرةً في https://asjp.cerist.dz`;
 
   const lines = [
     coverageHeader,

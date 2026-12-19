@@ -2,6 +2,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { fetchArticleDetails, liveSearchAndCache } from './asjp.js';
+import { BUILD_INFO } from './build-info.js';
 import { CITE_NOTE, formatCitation } from './cite.js';
 import { detailedStats, getArticle, listDomains, listJournals, search, stats } from './db.js';
 import { domainLabel } from './domains.js';
@@ -40,6 +41,7 @@ export function createMcpServer(db, { client } = {}) {
       return text(
         [
           `إحصائيات فهرس ASJP الحالي:`,
+          `- إصدار الخادم (build_id): ${BUILD_INFO.build_id}`,
           `- إجمالي المقالات: ${s.articles} (منها ${s.with_abstracts} بملخص محفوظ)`,
           `- إجمالي المجلات: ${s.journals}`,
           `- النطاق الزمني: ${yr}`,
@@ -73,7 +75,7 @@ export function createMcpServer(db, { client } = {}) {
     async ({ query, domain, journal_id, lang, year_from, year_to, limit, live_fallback }) => {
       const maxResults = limit ?? 8;
       const idxStats = stats(db);
-      const coverageLine = `الفهرس الحالي: ${idxStats.articles} مقال من ${idxStats.journals} مجلة (جزء صغير من ASJP) — يُنصح أيضاً بالبحث مباشرةً في https://asjp.cerist.dz`;
+      const coverageLine = `الفهرس الحالي يضم ${idxStats.articles} مقال من ${idxStats.journals} مجلة (من ~300,000 مقال في ASJP) — يُنصح أيضاً بالبحث مباشرةً في https://asjp.cerist.dz`;
       let rows = idxStats.articles > 0
         ? search(db, { query, domain, journalId: journal_id, lang, yearFrom: year_from, yearTo: year_to, limit: maxResults })
         : [];
@@ -168,11 +170,11 @@ export function createMcpServer(db, { client } = {}) {
     },
     async () => {
       const domains = listDomains(db);
-      if (!domains.length) return text('No domains indexed yet.');
+      if (!domains.length) return text(`No domains indexed yet. (build_id: ${BUILD_INFO.build_id})`);
       const lines = domains.map(
         (d) => `- ${d.slug}: ${d.name_ar} (${d.name_fr}) — ${d.journals} مجلة، ${d.articles} مقال [خطة: ${d.plan_style}]`,
       );
-      return text(`التخصصات المفهرسة حالياً:\n${lines.join('\n')}`);
+      return text(`التخصصات المفهرسة حالياً (build_id: ${BUILD_INFO.build_id}):\n${lines.join('\n')}`);
     },
   );
 
@@ -181,7 +183,7 @@ export function createMcpServer(db, { client } = {}) {
     {
       description: 'List indexed ASJP journals, optionally filtered by academic domain.',
       inputSchema: z.object({
-        domain: z.string().optional().describe('Filter by domain slug or name (e.g. economics, law, cs_tech, humanities)'),
+        domain: z.string().optional().describe('Filter by domain slug or name (e.g. economics, law, cs_tech, humanities, multidisciplinary)'),
         limit: z.number().int().min(1).max(100).optional().describe('Maximum number of journals to return (default 30)'),
       }),
     },
